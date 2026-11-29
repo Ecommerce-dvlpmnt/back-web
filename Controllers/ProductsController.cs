@@ -32,7 +32,7 @@ public sealed class ProductsController(IProductService productService) : Control
             InStock = query.InStock,
             PageNumber = query.PageNumber,
             PageSize = query.PageSize,
-            Summary = query.Summary,
+            Summary = query.Summary ?? true,
             OnlyActive = true
         };
         return Ok(await productService.GetPublicAllAsync(parameters, cancellationToken));
@@ -45,6 +45,7 @@ public sealed class ProductsController(IProductService productService) : Control
         [FromQuery] int pageNumber = 1,
         [FromQuery] int pageSize = 24,
         [FromQuery] string? sortBy = "date_desc",
+        [FromQuery] bool summary = true,
         CancellationToken cancellationToken = default)
     {
         var parameters = new ProductQueryParameters
@@ -54,7 +55,8 @@ public sealed class ProductsController(IProductService productService) : Control
             InStockOnly = true,
             SortBy = sortBy,
             PageNumber = pageNumber,
-            PageSize = pageSize
+            PageSize = pageSize,
+            Summary = summary
         };
         return Ok(await productService.GetPublicAllAsync(parameters, cancellationToken));
     }
@@ -66,6 +68,7 @@ public sealed class ProductsController(IProductService productService) : Control
         [FromQuery] int pageNumber = 1,
         [FromQuery] int pageSize = 24,
         [FromQuery] string? sortBy = "date_desc",
+        [FromQuery] bool summary = true,
         CancellationToken cancellationToken = default)
     {
         var parameters = new ProductQueryParameters
@@ -75,7 +78,8 @@ public sealed class ProductsController(IProductService productService) : Control
             InStockOnly = true,
             SortBy = sortBy,
             PageNumber = pageNumber,
-            PageSize = pageSize
+            PageSize = pageSize,
+            Summary = summary
         };
         return Ok(await productService.GetPublicAllAsync(parameters, cancellationToken));
     }

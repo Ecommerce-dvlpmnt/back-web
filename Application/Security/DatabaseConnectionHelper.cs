@@ -32,20 +32,49 @@ public static class DatabaseConnectionHelper
         if (connectionString.StartsWith("postgres://", StringComparison.OrdinalIgnoreCase) ||
             connectionString.StartsWith("postgresql://", StringComparison.OrdinalIgnoreCase))
         {
-            return ConvertPostgresUriToConnectionString(connectionString);
+            return ApplyPoolerAndLimitSettings(ConvertPostgresUriToConnectionString(connectionString));
         }
 
-        if (!connectionString.Contains("GssEncryptionMode", StringComparison.OrdinalIgnoreCase) &&
-            !connectionString.Contains("GSS Encryption Mode", StringComparison.OrdinalIgnoreCase))
+        return ApplyPoolerAndLimitSettings(connectionString);
+    }
+
+    /// <summary>
+    /// Автоматически применяет оптимизации для Transaction Pooler (порт 6543)
+    /// и безопасные лимиты пула соединений Npgsql для работы с облачной PostgreSQL (Supabase / Neon / Railway).
+    /// </summary>
+    public static string ApplyPoolerAndLimitSettings(string rawConnectionString)
+    {
+        var builder = new NpgsqlConnectionStringBuilder(rawConnectionString);
+
+        // Всегда отключаем GSS для облачных БД
+        builder.GssEncryptionMode = GssEncryptionMode.Disable;
+
+        // Если порт 6543 (Supabase / PgBouncer Transaction Pooler)
+        if (builder.Port == 6543)
         {
-            var csBuilder = new NpgsqlConnectionStringBuilder(connectionString)
-            {
-                GssEncryptionMode = GssEncryptionMode.Disable
-            };
-            return csBuilder.ConnectionString;
+            // Transaction Pooler не поддерживает сессионный DISCARD ALL и серверный prepare
+            builder.NoResetOnClose = true;
+            builder.MaxAutoPrepare = 0;
         }
 
-        return connectionString;
+        // Защита от исчерпания серверных подключений: разумные лимиты пула Npgsql
+        if (builder.MaxPoolSize == 100) // 100 — дефолт Npgsql
+        {
+            builder.MaxPoolSize = 25;
+        }
+
+        if (builder.MinPoolSize < 0)
+        {
+            builder.MinPoolSize = 0;
+        }
+
+        // Тайм-ауты простоя соединений (закрывать висящие соединения через 60 сек)
+        builder.ConnectionIdleLifetime = 60;
+        builder.ConnectionPruningInterval = 10;
+        builder.Timeout = 15;
+        builder.CommandTimeout = 30;
+
+        return builder.ConnectionString;
     }
 
     /// <summary>

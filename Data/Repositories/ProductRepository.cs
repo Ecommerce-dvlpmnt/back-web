@@ -17,9 +17,6 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
         var skip = (int)Math.Min((long)(pageNumber - 1) * pageSize, int.MaxValue);
         var products = dbContext.Products
             .AsNoTracking()
-            .Include(product => product.Category)
-            .Include(product => product.Images.OrderBy(image => image.SortOrder))
-            .Include(product => product.Reviews.Where(review => review.Status == ReviewStatus.Approved))
             .AsQueryable();
 
         if (query.CategoryId.HasValue)
@@ -73,10 +70,12 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
 
         var totalCount = await products.CountAsync(cancellationToken);
         var page = products.Skip(skip).Take(pageSize);
-        // Project before materialization: no descriptions, JSON attributes, SEO fields,
-        // supplier data or image collections are read for storefront cards.
-        var items = query.Summary
-            ? await page.Select(product => new Product
+        // If summary mode is requested: lightweight projection without heavy Description, JSON attributes,
+        // reviews text or full image gallery.
+        List<Product> items;
+        if (query.Summary)
+        {
+            items = await page.Select(product => new Product
             {
                 Id = product.Id,
                 CategoryId = product.CategoryId,
@@ -88,13 +87,25 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
                 OldPrice = product.OldPrice,
                 Stock = product.Stock,
                 MainImageUrl = product.MainImageUrl,
+                Attributes = product.Attributes,
                 IsActive = product.IsActive,
-                UpdatedAt = product.UpdatedAt
-            }).ToListAsync(cancellationToken)
-            : await page
+                CreatedAt = product.CreatedAt,
+                UpdatedAt = product.UpdatedAt,
+                Reviews = product.Reviews
+                    .Where(review => review.Status == ReviewStatus.Approved)
+                    .Select(review => new Review { Rating = review.Rating, Status = review.Status })
+                    .ToList()
+            }).ToListAsync(cancellationToken);
+        }
+        else
+        {
+            items = await page
                 .Include(product => product.Category)
                 .Include(product => product.Images.OrderBy(image => image.SortOrder))
+                .Include(product => product.Reviews.Where(review => review.Status == ReviewStatus.Approved))
+                .AsSplitQuery()
                 .ToListAsync(cancellationToken);
+        }
 
         return new PagedResult<Product>
         {
@@ -228,5 +239,6 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
             .Include(product => product.Images.OrderBy(image => image.SortOrder))
             .Include(product => product.Reviews.Where(review => review.Status == ReviewStatus.Approved))
             .Include(product => product.RelatedLinks)
-                .ThenInclude(r => r.RelatedProduct);
+                .ThenInclude(r => r.RelatedProduct)
+            .AsSplitQuery();
 }

@@ -206,6 +206,13 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
         var products = await dbContext.Products
             .AsNoTracking()
             .Where(p => productIds.Contains(p.Id))
+            .Select(p => new
+            {
+                p.Id,
+                p.Name,
+                p.Sku,
+                p.Stock
+            })
             .ToDictionaryAsync(p => p.Id, cancellationToken);
 
         return topAggregates.Select(x =>
@@ -228,19 +235,19 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
 
         var items = await dbContext.Products
             .AsNoTracking()
-            .Include(p => p.Supplier)
             .Where(p => p.IsActive && p.Stock <= targetThreshold)
             .OrderBy(p => p.Stock)
             .ThenBy(p => p.Name)
             .Take(50)
+            .Select(p => new LowStockProductDto(
+                p.Id,
+                p.Name,
+                p.Sku,
+                p.Stock,
+                p.Supplier != null ? p.Supplier.Name : null))
             .ToListAsync(cancellationToken);
 
-        return items.Select(p => new LowStockProductDto(
-            ProductId: p.Id,
-            Name: p.Name,
-            Sku: p.Sku,
-            Stock: p.Stock,
-            SupplierName: p.Supplier?.Name)).ToList();
+        return items;
     }
 
     private static (DateTime currentStart, DateTime currentEnd, DateTime prevStart, DateTime prevEnd) ResolvePeriodDates(string? period)

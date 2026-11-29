@@ -164,7 +164,8 @@ public sealed class UpdateProductStatusDto
 public sealed class PublicProductQueryParameters
 {
     public List<Guid>? CategoryIds { get; set; }
-    public bool Summary { get; set; }
+    // Defaults to true for storefront catalog listings to prevent pulling heavy Description text
+    public bool? Summary { get; set; }
     public Guid? CategoryId { get; set; }
     public string? Search { get; set; }
     public bool? IsRecommended { get; set; }

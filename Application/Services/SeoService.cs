@@ -14,11 +14,12 @@ public sealed class SeoService(
     IProductRepository productRepository,
     ICategoryRepository categoryRepository,
     IMemoryCache memoryCache,
-    IConfiguration configuration) : ISeoService
+    IConfiguration configuration,
+    ICatalogCacheInvalidator? cacheInvalidator = null) : ISeoService
 {
     private const string LlmsTxtCacheKey = "seo:llms-txt:v1";
     private const string LlmsFullTxtCacheKey = "seo:llms-full-txt:v1";
-    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(5);
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(10);
 
     public async Task<string> GetLlmsTxtAsync(CancellationToken cancellationToken = default)
     {
@@ -95,7 +96,12 @@ public sealed class SeoService(
         sb.AppendLine($"- [Контакти]({siteUrl}/contacts)");
 
         var result = sb.ToString();
-        memoryCache.Set(LlmsTxtCacheKey, result, CacheDuration);
+        var cacheOptions = new MemoryCacheEntryOptions().SetAbsoluteExpiration(CacheDuration);
+        if (cacheInvalidator != null)
+        {
+            cacheOptions.AddExpirationToken(cacheInvalidator.GetChangeToken());
+        }
+        memoryCache.Set(LlmsTxtCacheKey, result, cacheOptions);
         return result;
     }
 
@@ -171,7 +177,12 @@ public sealed class SeoService(
         }
 
         var result = sb.ToString();
-        memoryCache.Set(LlmsFullTxtCacheKey, result, CacheDuration);
+        var cacheOptions = new MemoryCacheEntryOptions().SetAbsoluteExpiration(CacheDuration);
+        if (cacheInvalidator != null)
+        {
+            cacheOptions.AddExpirationToken(cacheInvalidator.GetChangeToken());
+        }
+        memoryCache.Set(LlmsFullTxtCacheKey, result, cacheOptions);
         return result;
     }
 
@@ -241,7 +252,14 @@ public sealed class SeoService(
         if (string.IsNullOrWhiteSpace(slug))
             return null;
 
-        var category = await categoryRepository.GetBySlugAsync(slug.Trim(), cancellationToken);
+        var cleanSlug = slug.Trim().ToLowerInvariant();
+        var cacheKey = $"seo:structured-data:category:{cleanSlug}";
+        if (memoryCache.TryGetValue(cacheKey, out SeoStructuredDataResponse? cached) && cached != null)
+        {
+            return cached;
+        }
+
+        var category = await categoryRepository.GetBySlugAsync(cleanSlug, cancellationToken);
         if (category is null || !category.IsActive)
             return null;
 
@@ -256,7 +274,8 @@ public sealed class SeoService(
                 CategoryId = category.Id,
                 OnlyActive = true,
                 PageNumber = 1,
-                PageSize = 24
+                PageSize = 24,
+                Summary = true
             },
             cancellationToken);
 
@@ -311,7 +330,7 @@ public sealed class SeoService(
             }
         };
 
-        return new SeoStructuredDataResponse
+        var response = new SeoStructuredDataResponse
         {
             MetaTitle = metaTitle,
             MetaDescription = metaDescription,
@@ -322,6 +341,15 @@ public sealed class SeoService(
                 ["@graph"] = graph
             }
         };
+
+        var cacheOptions = new MemoryCacheEntryOptions().SetAbsoluteExpiration(CacheDuration);
+        if (cacheInvalidator != null)
+        {
+            cacheOptions.AddExpirationToken(cacheInvalidator.GetChangeToken());
+        }
+        memoryCache.Set(cacheKey, response, cacheOptions);
+
+        return response;
     }
 
     public async Task<SeoStructuredDataResponse?> GetProductStructuredDataAsync(
@@ -331,7 +359,14 @@ public sealed class SeoService(
         if (string.IsNullOrWhiteSpace(slug))
             return null;
 
-        var product = await productRepository.GetBySlugAsync(slug.Trim(), cancellationToken);
+        var cleanSlug = slug.Trim().ToLowerInvariant();
+        var cacheKey = $"seo:structured-data:product:{cleanSlug}";
+        if (memoryCache.TryGetValue(cacheKey, out SeoStructuredDataResponse? cached) && cached != null)
+        {
+            return cached;
+        }
+
+        var product = await productRepository.GetBySlugAsync(cleanSlug, cancellationToken);
         if (product is null || !product.IsActive)
             return null;
 
@@ -501,7 +536,7 @@ public sealed class SeoService(
             ["item"] = canonicalUrl
         });
 
-        return new SeoStructuredDataResponse
+        var response = new SeoStructuredDataResponse
         {
             MetaTitle = metaTitle,
             MetaDescription = metaDescription,
@@ -520,13 +555,22 @@ public sealed class SeoService(
                 }
             }
         };
+
+        var cacheOptions = new MemoryCacheEntryOptions().SetAbsoluteExpiration(CacheDuration);
+        if (cacheInvalidator != null)
+        {
+            cacheOptions.AddExpirationToken(cacheInvalidator.GetChangeToken());
+        }
+        memoryCache.Set(cacheKey, response, cacheOptions);
+
+        return response;
     }
 
     private async Task<List<Product>> LoadAllActiveProductsAsync(CancellationToken cancellationToken)
     {
         const int pageSize = 100;
         var firstPage = await productRepository.GetAllAsync(
-            new ProductQueryParameters { OnlyActive = true, PageNumber = 1, PageSize = pageSize },
+            new ProductQueryParameters { OnlyActive = true, PageNumber = 1, PageSize = pageSize, Summary = true },
             cancellationToken);
 
         var all = new List<Product>(Math.Max(firstPage.TotalCount, firstPage.Items.Count()));
@@ -535,7 +579,7 @@ public sealed class SeoService(
         for (var page = 2; page <= firstPage.TotalPages; page++)
         {
             var nextPage = await productRepository.GetAllAsync(
-                new ProductQueryParameters { OnlyActive = true, PageNumber = page, PageSize = pageSize },
+                new ProductQueryParameters { OnlyActive = true, PageNumber = page, PageSize = pageSize, Summary = true },
                 cancellationToken);
             all.AddRange(nextPage.Items);
         }

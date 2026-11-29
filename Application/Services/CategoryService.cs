@@ -2,29 +2,90 @@ using System.Text.Json;
 using EcommerceBackend.Application.DTOs.Categories;
 using EcommerceBackend.Application.Interfaces;
 using EcommerceBackend.Domain.Entities;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace EcommerceBackend.Application.Services;
 
-public sealed class CategoryService(ICategoryRepository categoryRepository) : ICategoryService
+public sealed class CategoryService(
+    ICategoryRepository categoryRepository,
+    IMemoryCache? memoryCache = null,
+    ICatalogCacheInvalidator? cacheInvalidator = null) : ICategoryService
 {
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(10);
+
     public async Task<IReadOnlyList<CategoryDto>> GetAllAsync(
         bool? onlyActive,
         CancellationToken cancellationToken = default)
     {
+        var cacheKey = $"catalog:categories:list:{onlyActive ?? true}";
+        if (memoryCache != null && memoryCache.TryGetValue(cacheKey, out IReadOnlyList<CategoryDto>? cached) && cached != null)
+        {
+            return cached;
+        }
+
         var categories = await categoryRepository.GetAllAsync(onlyActive, cancellationToken);
-        return categories.Select(MapToDto).ToList();
+        var result = categories.Select(MapToDto).ToList();
+
+        if (memoryCache != null && cacheInvalidator != null)
+        {
+            var options = new MemoryCacheEntryOptions()
+                .SetAbsoluteExpiration(CacheDuration)
+                .AddExpirationToken(cacheInvalidator.GetChangeToken());
+            memoryCache.Set(cacheKey, result, options);
+        }
+
+        return result;
     }
 
     public async Task<CategoryDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        var cacheKey = $"catalog:categories:id:{id}";
+        if (memoryCache != null && memoryCache.TryGetValue(cacheKey, out CategoryDto? cached))
+        {
+            return cached;
+        }
+
         var category = await categoryRepository.GetByIdAsync(id, cancellationToken);
-        return category is null ? null : MapToDto(category);
+        if (category is null)
+            return null;
+
+        var dto = MapToDto(category);
+
+        if (memoryCache != null && cacheInvalidator != null)
+        {
+            var options = new MemoryCacheEntryOptions()
+                .SetAbsoluteExpiration(CacheDuration)
+                .AddExpirationToken(cacheInvalidator.GetChangeToken());
+            memoryCache.Set(cacheKey, dto, options);
+        }
+
+        return dto;
     }
 
     public async Task<CategoryDto?> GetBySlugAsync(string slug, CancellationToken cancellationToken = default)
     {
+        var cleanSlug = slug.Trim().ToLowerInvariant();
+        var cacheKey = $"catalog:categories:slug:{cleanSlug}";
+        if (memoryCache != null && memoryCache.TryGetValue(cacheKey, out CategoryDto? cached))
+        {
+            return cached;
+        }
+
         var category = await categoryRepository.GetBySlugAsync(slug, cancellationToken);
-        return category is null ? null : MapToDto(category);
+        if (category is null)
+            return null;
+
+        var dto = MapToDto(category);
+
+        if (memoryCache != null && cacheInvalidator != null)
+        {
+            var options = new MemoryCacheEntryOptions()
+                .SetAbsoluteExpiration(CacheDuration)
+                .AddExpirationToken(cacheInvalidator.GetChangeToken());
+            memoryCache.Set(cacheKey, dto, options);
+        }
+
+        return dto;
     }
 
     public async Task<CategoryDto> CreateAsync(CreateCategoryDto request, CancellationToken cancellationToken = default)
@@ -44,7 +105,9 @@ public sealed class CategoryService(ICategoryRepository categoryRepository) : IC
             MetaDescription = request.MetaDescription
         };
 
-        return MapToDto(await categoryRepository.CreateAsync(category, cancellationToken));
+        var created = await categoryRepository.CreateAsync(category, cancellationToken);
+        cacheInvalidator?.InvalidateAll();
+        return MapToDto(created);
     }
 
     public async Task<CategoryDto?> UpdateAsync(
@@ -67,6 +130,10 @@ public sealed class CategoryService(ICategoryRepository categoryRepository) : IC
         category.MetaDescription = request.MetaDescription;
 
         var updated = await categoryRepository.UpdateAsync(category, cancellationToken);
+        if (updated != null)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
         return updated is null ? null : MapToDto(updated);
     }
 
@@ -75,7 +142,12 @@ public sealed class CategoryService(ICategoryRepository categoryRepository) : IC
         if (await categoryRepository.HasChildrenOrProductsAsync(id, cancellationToken))
             throw new InvalidOperationException("Категорія має підкатегорії або товари і не може бути видалена.");
 
-        return await categoryRepository.DeleteAsync(id, cancellationToken);
+        var deleted = await categoryRepository.DeleteAsync(id, cancellationToken);
+        if (deleted)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+        return deleted;
     }
 
     public Task<bool> ExistsBySlugAsync(

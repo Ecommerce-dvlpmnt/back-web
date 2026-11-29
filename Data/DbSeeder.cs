@@ -157,6 +157,13 @@ public static class DbSeeder
         Dictionary<string, Guid> categoryMap,
         CancellationToken cancellationToken)
     {
+        // If DB already has products, skip seed to save remote database egress and startup time
+        var productsCount = await context.Products.CountAsync(cancellationToken);
+        if (productsCount >= 100)
+        {
+            return;
+        }
+
         // Deactivate old dummy products (stock socks, mugs, test items)
         var dummyProducts = await context.Products
             .Where(p => p.Sku.StartsWith("NY-") || (p.MainImageUrl != null && p.MainImageUrl.Contains("picsum.photos")))
