@@ -14,7 +14,8 @@ public sealed class OrderService(
     IReferralService referralService,
     ITelegramBotClient telegramBotClient,
     IAuditLogService auditLogService,
-    ILogger<OrderService>? logger = null) : IOrderService
+    ILogger<OrderService>? logger = null,
+    ICatalogCacheInvalidator? cacheInvalidator = null) : IOrderService
 {
     public async Task<OrderResponse> CreateAsync(
         CreateOrderRequest request,
@@ -127,6 +128,7 @@ public sealed class OrderService(
         dbContext.Orders.Add(order);
         await dbContext.SaveChangesAsync(cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        cacheInvalidator?.InvalidateAll();
 
         Partner? attachedPartner = null;
         if (order.ReferrerId.HasValue)
@@ -279,6 +281,7 @@ public sealed class OrderService(
         await dbContext.SaveChangesAsync(cancellationToken);
         var cancelledReward = await referralService.ProcessCancelledOrderRewardAsync(order.Id, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
+        cacheInvalidator?.InvalidateAll();
 
         if (cancelledReward is not null)
         {
@@ -389,6 +392,9 @@ public sealed class OrderService(
 
         var now = DateTime.UtcNow;
 
+        var stockTransitionOccurred = OrderStockTransitionPolicy.RequiresStockReturn(oldStatus, newStatus)
+            || OrderStockTransitionPolicy.RequiresStockDeduction(oldStatus, newStatus);
+
         if (OrderStockTransitionPolicy.RequiresStockReturn(oldStatus, newStatus))
         {
             await ReturnStockAsync(order, now, cancellationToken);
@@ -446,6 +452,11 @@ public sealed class OrderService(
         }
 
         await transaction.CommitAsync(cancellationToken);
+
+        if (stockTransitionOccurred)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
 
         if (deliveredReward is not null)
         {
@@ -716,6 +727,11 @@ public sealed class OrderService(
         if (transaction is not null)
         {
             await transaction.CommitAsync(cancellationToken);
+        }
+
+        if (autoCancelledOnExpire)
+        {
+            cacheInvalidator?.InvalidateAll();
         }
 
         if (autoCancelledOnExpire)

@@ -8,7 +8,8 @@ namespace EcommerceBackend.Application.Services;
 public sealed class ReviewService(
     IReviewRepository reviewRepository,
     IProductRepository productRepository,
-    IAuditLogService auditLogService) : IReviewService
+    IAuditLogService auditLogService,
+    ICatalogCacheInvalidator? cacheInvalidator = null) : IReviewService
 {
     public async Task<ReviewDto> CreateReviewAsync(
         CreateReviewDto request,
@@ -135,11 +136,24 @@ public sealed class ReviewService(
         }
 
         var updated = await reviewRepository.UpdateAsync(review, cancellationToken);
+        if (updated != null && (oldStatus == ReviewStatus.Approved || review.Status == ReviewStatus.Approved))
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
         return updated is null ? null : MapToDto(updated, updated.Product?.Name, updated.Category?.Name);
     }
 
-    public Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default) =>
-        reviewRepository.DeleteAsync(id, cancellationToken);
+    public async Task<bool> DeleteAsync(Guid id, CancellationToken cancellationToken = default)
+    {
+        var review = await reviewRepository.GetByIdAsync(id, cancellationToken);
+        var wasApproved = review?.Status == ReviewStatus.Approved;
+        var deleted = await reviewRepository.DeleteAsync(id, cancellationToken);
+        if (deleted && wasApproved)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+        return deleted;
+    }
 
     private static ReviewDto MapToDto(Review review, string? productName = null, string? categoryName = null) => new()
     {

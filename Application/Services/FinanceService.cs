@@ -89,17 +89,21 @@ public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService 
         // 3. Fetch partners (admins with role Admin)
         var admins = await dbContext.Admins
             .AsNoTracking()
-            .Include(a => a.Deposits)
             .Where(a => a.Role == "Admin" && a.IsActive)
             .OrderBy(a => a.CreatedAt)
             .ToListAsync(cancellationToken);
+
+        var depositsByAdmin = deposits
+            .GroupBy(d => d.AdminId)
+            .ToDictionary(g => g.Key, g => g.ToList());
 
         var partnerShares = new List<PartnerShareDto>(admins.Count);
 
         foreach (var admin in admins)
         {
-            var investedAmount = Math.Round(admin.Deposits.Sum(d => d.Amount), 2);
-            var investedAmountUsd = Math.Round(admin.Deposits.Sum(d => d.AmountUsd > 0m ? d.AmountUsd : d.Amount / usdRate), 2);
+            var adminDeposits = depositsByAdmin.GetValueOrDefault(admin.Id) ?? [];
+            var investedAmount = Math.Round(adminDeposits.Sum(d => d.Amount), 2);
+            var investedAmountUsd = Math.Round(adminDeposits.Sum(d => d.AmountUsd > 0m ? d.AmountUsd : d.Amount / usdRate), 2);
 
             decimal sharePercent;
             if (admin.FixedSharePercent.HasValue && admin.FixedSharePercent.Value > 0)

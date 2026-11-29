@@ -4,14 +4,18 @@ using EcommerceBackend.Application.Interfaces;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Domain.Enums;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace EcommerceBackend.Application.Services;
 
 public sealed class ProductService(
     IProductRepository productRepository,
     IImageStorageService imageStorageService,
-    IAuditLogService auditLogService) : IProductService
+    IAuditLogService auditLogService,
+    IMemoryCache? memoryCache = null,
+    ICatalogCacheInvalidator? cacheInvalidator = null) : IProductService
 {
+    private static readonly TimeSpan CacheDuration = TimeSpan.FromMinutes(10);
     public async Task<PagedResult<ProductDto>> GetAllAsync(
         ProductQueryParameters query,
         CancellationToken cancellationToken = default)
@@ -33,8 +37,15 @@ public sealed class ProductService(
     {
         query.OnlyActive = true;
         query.SupplierId = null;
+
+        var cacheKey = memoryCache != null ? BuildPublicAllCacheKey(query) : null;
+        if (cacheKey != null && memoryCache!.TryGetValue(cacheKey, out PagedResult<PublicProductDto>? cached) && cached != null)
+        {
+            return cached;
+        }
+
         var result = await productRepository.GetAllAsync(query, cancellationToken);
-        return new PagedResult<PublicProductDto>
+        var paged = new PagedResult<PublicProductDto>
         {
             Items = result.Items.Select(MapToPublicDto).ToList(),
             TotalCount = result.TotalCount,
@@ -42,6 +53,16 @@ public sealed class ProductService(
             PageSize = result.PageSize,
             TotalPages = result.TotalPages
         };
+
+        if (cacheKey != null && memoryCache != null && cacheInvalidator != null)
+        {
+            var options = new MemoryCacheEntryOptions()
+                .SetAbsoluteExpiration(CacheDuration)
+                .AddExpirationToken(cacheInvalidator.GetChangeToken());
+            memoryCache.Set(cacheKey, paged, options);
+        }
+
+        return paged;
     }
 
     public async Task<ProductDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default)
@@ -52,11 +73,27 @@ public sealed class ProductService(
 
     public async Task<PublicProductDto?> GetPublicByIdAsync(Guid id, CancellationToken cancellationToken = default)
     {
+        var cacheKey = $"catalog:products:public:id:{id}";
+        if (memoryCache != null && memoryCache.TryGetValue(cacheKey, out PublicProductDto? cached))
+        {
+            return cached;
+        }
+
         var product = await productRepository.GetByIdAsync(id, cancellationToken);
         if (product is null || !product.IsActive)
             return null;
 
-        return MapToPublicDto(product);
+        var dto = MapToPublicDto(product);
+
+        if (memoryCache != null && cacheInvalidator != null)
+        {
+            var options = new MemoryCacheEntryOptions()
+                .SetAbsoluteExpiration(CacheDuration)
+                .AddExpirationToken(cacheInvalidator.GetChangeToken());
+            memoryCache.Set(cacheKey, dto, options);
+        }
+
+        return dto;
     }
 
     public async Task<ProductDto?> GetBySlugAsync(string slug, CancellationToken cancellationToken = default)
@@ -67,11 +104,28 @@ public sealed class ProductService(
 
     public async Task<PublicProductDto?> GetPublicBySlugAsync(string slug, CancellationToken cancellationToken = default)
     {
+        var cleanSlug = slug.Trim().ToLowerInvariant();
+        var cacheKey = $"catalog:products:public:slug:{cleanSlug}";
+        if (memoryCache != null && memoryCache.TryGetValue(cacheKey, out PublicProductDto? cached))
+        {
+            return cached;
+        }
+
         var product = await productRepository.GetBySlugAsync(slug, cancellationToken);
         if (product is null || !product.IsActive)
             return null;
 
-        return MapToPublicDto(product);
+        var dto = MapToPublicDto(product);
+
+        if (memoryCache != null && cacheInvalidator != null)
+        {
+            var options = new MemoryCacheEntryOptions()
+                .SetAbsoluteExpiration(CacheDuration)
+                .AddExpirationToken(cacheInvalidator.GetChangeToken());
+            memoryCache.Set(cacheKey, dto, options);
+        }
+
+        return dto;
     }
 
     public async Task<ProductDto> CreateAsync(CreateProductDto request, CancellationToken cancellationToken = default)
@@ -103,7 +157,9 @@ public sealed class ProductService(
             Images = MapImages(request.Images)
         };
 
-        return MapToDto(await productRepository.CreateAsync(product, cancellationToken));
+        var created = await productRepository.CreateAsync(product, cancellationToken);
+        cacheInvalidator?.InvalidateAll();
+        return MapToDto(created);
     }
 
     public async Task<ProductDto?> UpdateAsync(
@@ -162,6 +218,10 @@ public sealed class ProductService(
         }
 
         var updated = await productRepository.UpdateAsync(product, cancellationToken);
+        if (updated != null)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
         return updated is null ? null : MapToDto(updated);
     }
 
@@ -202,6 +262,7 @@ public sealed class ProductService(
             cancellationToken)
             ?? throw new KeyNotFoundException($"Товар з ID '{productId}' не знайдено.");
 
+        cacheInvalidator?.InvalidateAll();
         return MapToDto(updatedProduct);
     }
 
@@ -232,6 +293,10 @@ public sealed class ProductService(
 
         product.IsActive = isActive;
         var updated = await productRepository.UpdateAsync(product, cancellationToken);
+        if (updated != null)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
         return updated is null ? null : MapToDto(updated);
     }
 
@@ -255,7 +320,12 @@ public sealed class ProductService(
             },
             cancellationToken);
 
-        return await productRepository.DeleteAsync(id, cancellationToken);
+        var deleted = await productRepository.DeleteAsync(id, cancellationToken);
+        if (deleted)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+        return deleted;
     }
 
     public async Task<bool> SoftDeleteAsync(Guid id, CancellationToken cancellationToken = default)
@@ -281,7 +351,12 @@ public sealed class ProductService(
                 cancellationToken);
         }
 
-        return await productRepository.SoftDeleteAsync(id, cancellationToken);
+        var deleted = await productRepository.SoftDeleteAsync(id, cancellationToken);
+        if (deleted)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+        return deleted;
     }
 
     public async Task<bool> UpdateStockAsync(
@@ -310,7 +385,12 @@ public sealed class ProductService(
                 cancellationToken);
         }
 
-        return await productRepository.UpdateStockAsync(id, stock, cancellationToken);
+        var updated = await productRepository.UpdateStockAsync(id, stock, cancellationToken);
+        if (updated)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+        return updated;
     }
 
     public Task<bool> ExistsBySkuOrSlugAsync(
@@ -629,5 +709,14 @@ public sealed class ProductService(
             return val;
         }
         return 0m;
+    }
+
+    private static string BuildPublicAllCacheKey(ProductQueryParameters query)
+    {
+        var catIds = query.CategoryIds is { Count: > 0 }
+            ? string.Join(",", query.CategoryIds.OrderBy(c => c))
+            : (query.CategoryId?.ToString() ?? "all");
+
+        return $"catalog:products:public:list:p{query.PageNumber}_s{query.PageSize}_c{catIds}_rec{query.IsRecommended}_home{query.ShowOnHomepage}_stock{query.InStockOnly ?? query.InStock}_min{query.MinPrice}_max{query.MaxPrice}_sort{query.SortBy}_sum{query.Summary}_q{query.Search?.Trim().ToLowerInvariant()}";
     }
 }

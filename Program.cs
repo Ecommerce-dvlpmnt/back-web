@@ -204,6 +204,7 @@ builder.Services.AddDbContext<AppDbContext>((services, options) =>
 
 // Repositories & Domain Services
 builder.Services.AddMemoryCache();
+builder.Services.AddSingleton<ICatalogCacheInvalidator, CatalogCacheInvalidator>();
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient<ICurrencyRateService, NbuCurrencyRateService>();
 builder.Services.AddHttpClient<INovaPoshtaClient, NovaPoshtaClient>(client =>
