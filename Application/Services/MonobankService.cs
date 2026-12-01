@@ -56,7 +56,7 @@ public sealed class MonobankService(
 
         var redirectUrl = BuildOrderRedirectUrl(order.PublicId);
         var webhookUrl = ResolveConfiguredWebhookUrl();
-        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 0);
+        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 1);
 
         var fiscalItems = order.Items.Select(item =>
         {
@@ -138,7 +138,7 @@ public sealed class MonobankService(
         }
 
         var token = GetToken();
-        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 0);
+        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 1);
 
         // 1. Сувора перевірка та розрахунок сум позицій кошика до копійки
         long subtotal = 0;
@@ -288,16 +288,17 @@ public sealed class MonobankService(
         }
 
         var requestUri = $"{GetBaseUrl()}/api/merchant/invoice/create";
+        var payloadJson = JsonSerializer.Serialize(payload);
         using var requestMessage = new HttpRequestMessage(HttpMethod.Post, requestUri);
         requestMessage.Headers.Add("X-Token", token);
         requestMessage.Content = new StringContent(
-            JsonSerializer.Serialize(payload),
+            payloadJson,
             Encoding.UTF8,
             "application/json");
 
         logger.LogInformation(
-            "Creating Monobank fiscal invoice: ref={Reference}, itemsCount={ItemsCount}, amount={Amount} kop, subtotal={Subtotal} kop",
-            reference, formattedBasket.Count, finalInvoiceAmount, subtotal);
+            "Creating Monobank fiscal invoice: ref={Reference}, itemsCount={ItemsCount}, amount={Amount} kop, subtotal={Subtotal} kop, payload={PayloadJson}",
+            reference, formattedBasket.Count, finalInvoiceAmount, subtotal, payloadJson);
 
         var response = await httpClient.SendAsync(requestMessage, cancellationToken);
         var responseContent = await response.Content.ReadAsStringAsync(cancellationToken);
@@ -329,7 +330,7 @@ public sealed class MonobankService(
             throw new ArgumentException("Сума платежу повинна бути більшою за 0.", nameof(request));
         }
 
-        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 0);
+        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 1);
         var defaultItem = new MonobankFiscalItemDto
         {
             Name = request.Destination,
