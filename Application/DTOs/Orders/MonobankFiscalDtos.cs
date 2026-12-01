@@ -55,9 +55,9 @@ public sealed record MonobankFiscalItemDto
     [StringLength(64)]
     public string? Barcode { get; init; }
 
-    /// <summary>Податкові групи пРРО: [0]=без ПДВ, [1]=20% ПДВ, [2]=7% тощо.</summary>
+    /// <summary>Податкові групи пРРО (для Вчасно.Каса ФОП без ПДВ: [1] = Без ПДВ (Б), [0] = ПДВ 20%).</summary>
     [JsonPropertyName("tax")]
-    public IReadOnlyList<int>? Tax { get; init; } = [0];
+    public IReadOnlyList<int>? Tax { get; init; }
 
     /// <summary>Індивідуальні знижки на цей конкретний товар.</summary>
     [JsonPropertyName("discounts")]
