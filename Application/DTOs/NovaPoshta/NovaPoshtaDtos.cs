@@ -36,26 +36,30 @@ public sealed class NovaPoshtaWarehouse
     public string Description { get; init; } = string.Empty;
 
     [JsonPropertyName("Number")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Number { get; init; }
 
     [JsonPropertyName("ShortAddress")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ShortAddress { get; init; }
 
     [JsonPropertyName("Latitude")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Latitude { get; init; }
 
     [JsonPropertyName("Longitude")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? Longitude { get; init; }
 
     [JsonPropertyName("CategoryOfWarehouse")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? CategoryOfWarehouse { get; init; }
 
     [JsonPropertyName("TypeOfWarehouse")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TypeOfWarehouse { get; init; }
 
     [JsonPropertyName("TotalMaxWeightAllowed")]
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? TotalMaxWeightAllowed { get; init; }
-
-    [JsonPropertyName("Schedule")]
-    public Dictionary<string, string>? Schedule { get; init; }
 }

@@ -10,5 +10,8 @@ public interface INovaPoshtaClient
 
     Task<NovaPoshtaResult<NovaPoshtaWarehouse>> GetWarehousesAsync(
         string cityRef,
+        string? search = null,
+        int? page = null,
+        int? limit = null,
         CancellationToken cancellationToken = default);
 }

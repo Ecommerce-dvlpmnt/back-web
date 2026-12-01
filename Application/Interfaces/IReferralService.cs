@@ -15,6 +15,11 @@ public interface IReferralService
         string? referralCode,
         CancellationToken cancellationToken = default);
 
+    Task<bool> AttachPromoCodeAsync(
+        Order order,
+        string? promoCode,
+        CancellationToken cancellationToken = default) => Task.FromResult(false);
+
     Task<ReferralRewardResult?> ProcessPaidOrderAsync(
         Guid orderId,
         CancellationToken cancellationToken = default);
