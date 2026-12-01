@@ -209,8 +209,13 @@ builder.Services.AddHttpContextAccessor();
 builder.Services.AddHttpClient<ICurrencyRateService, NbuCurrencyRateService>();
 builder.Services.AddHttpClient<INovaPoshtaClient, NovaPoshtaClient>(client =>
 {
-    client.Timeout = TimeSpan.FromSeconds(15);
+    client.Timeout = TimeSpan.FromSeconds(90);
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AutomaticDecompression = System.Net.DecompressionMethods.All,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(10)
 });
+builder.Services.AddHostedService<NovaPoshtaWarmupService>();
 builder.Services.AddHttpClient<IMonobankService, MonobankService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);

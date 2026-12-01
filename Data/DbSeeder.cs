@@ -139,7 +139,7 @@ public static class DbSeeder
         }
 
         // Deactivate old dummy categories without deleting them to avoid FK issues
-        var oldDummySlugs = new[] { "christmas-ornaments", "garlands", "cozy-textile", "gifts" };
+        var oldDummySlugs = new[] { "christmas-ornaments", "cozy-textile", "gifts" };
         var oldCategories = await context.Categories
             .Where(c => oldDummySlugs.Contains(c.Slug))
             .ToListAsync(cancellationToken);

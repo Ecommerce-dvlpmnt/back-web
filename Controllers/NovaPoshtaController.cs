@@ -27,12 +27,15 @@ public sealed class NovaPoshtaController(INovaPoshtaClient novaPoshtaClient) : C
         return Ok(result);
     }
 
-    /// <summary>Відділення та поштомати Нової Пошти у вибраному місті.</summary>
+    /// <summary>Відділення та поштомати Нової Пошти у вибраному місті (з опціональним пошуком і пагінацією).</summary>
     [HttpGet("warehouses")]
     [ProducesResponseType(typeof(NovaPoshtaResult<NovaPoshtaWarehouse>), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<NovaPoshtaResult<NovaPoshtaWarehouse>>> GetWarehouses(
         [FromQuery] string? cityRef,
+        [FromQuery] string? search,
+        [FromQuery] int? page,
+        [FromQuery] int? limit,
         CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(cityRef))
@@ -40,7 +43,12 @@ public sealed class NovaPoshtaController(INovaPoshtaClient novaPoshtaClient) : C
             throw new ArgumentException("Параметр cityRef є обов'язковим.", nameof(cityRef));
         }
 
-        var result = await novaPoshtaClient.GetWarehousesAsync(cityRef, cancellationToken);
+        var result = await novaPoshtaClient.GetWarehousesAsync(
+            cityRef,
+            search,
+            page,
+            limit,
+            cancellationToken);
         return Ok(result);
     }
 }
