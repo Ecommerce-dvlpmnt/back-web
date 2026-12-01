@@ -56,7 +56,7 @@ public sealed class MonobankService(
 
         var redirectUrl = BuildOrderRedirectUrl(order.PublicId);
         var webhookUrl = ResolveConfiguredWebhookUrl();
-        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 1);
+        var defaultTaxCodes = ResolveDefaultTaxCodes();
 
         var fiscalItems = order.Items.Select(item =>
         {
@@ -73,7 +73,7 @@ public sealed class MonobankService(
                 Sum = unitSum,
                 Total = itemTotal,
                 Code = sku,
-                Tax = [defaultTaxCode],
+                Tax = defaultTaxCodes,
                 Unit = "шт.",
                 Icon = ResolveProductIconUrl(item.Product)
             };
@@ -138,7 +138,7 @@ public sealed class MonobankService(
         }
 
         var token = GetToken();
-        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 1);
+        var defaultTaxCodes = ResolveDefaultTaxCodes();
 
         // 1. Сувора перевірка та розрахунок сум позицій кошика до копійки
         long subtotal = 0;
@@ -200,9 +200,14 @@ public sealed class MonobankService(
                 ["sum"] = item.Sum,
                 ["total"] = lineTotal,
                 ["code"] = string.IsNullOrWhiteSpace(item.Code) ? "ITEM" : item.Code.Trim(),
-                ["tax"] = item.Tax is { Count: > 0 } ? item.Tax : new[] { defaultTaxCode },
                 ["unit"] = string.IsNullOrWhiteSpace(item.Unit) ? "шт." : item.Unit.Trim()
             };
+
+            var effectiveTax = item.Tax is { Count: > 0 } ? item.Tax : defaultTaxCodes;
+            if (effectiveTax is { Count: > 0 })
+            {
+                itemObj["tax"] = effectiveTax;
+            }
 
             if (!string.IsNullOrWhiteSpace(item.Barcode))
             {
@@ -330,7 +335,7 @@ public sealed class MonobankService(
             throw new ArgumentException("Сума платежу повинна бути більшою за 0.", nameof(request));
         }
 
-        var defaultTaxCode = configuration.GetValue<int>("Monobank:TaxCode", 1);
+        var defaultTaxCodes = ResolveDefaultTaxCodes();
         var defaultItem = new MonobankFiscalItemDto
         {
             Name = request.Destination,
@@ -338,7 +343,7 @@ public sealed class MonobankService(
             Sum = request.AmountInKopecks,
             Total = request.AmountInKopecks,
             Code = "CUSTOM",
-            Tax = [defaultTaxCode],
+            Tax = defaultTaxCodes,
             Unit = "шт."
         };
 
@@ -1171,6 +1176,19 @@ public sealed class MonobankService(
         {
             return false;
         }
+    }
+
+    private int[]? ResolveDefaultTaxCodes()
+    {
+        var raw = (configuration["Monobank:TaxCode"] ?? configuration["MONOBANK_TAX_CODE"])?.Trim();
+        if (string.IsNullOrWhiteSpace(raw))
+        {
+            return null;
+        }
+
+        return int.TryParse(raw, CultureInfo.InvariantCulture, out var taxCode) && taxCode >= 0
+            ? [taxCode]
+            : null;
     }
 
     private string GetToken()
