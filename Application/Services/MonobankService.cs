@@ -79,40 +79,13 @@ public sealed class MonobankService(
             };
         }).ToList();
 
-        var subtotalKopecks = fiscalItems.Sum(i => i.Total);
         var expectedOrderKopecks = checked((long)Math.Round(order.TotalPrice * 100m, MidpointRounding.AwayFromZero));
-        var discountDiffKopecks = subtotalKopecks - expectedOrderKopecks;
-
-        List<MonobankDiscountDto>? discounts = null;
-        if (discountDiffKopecks > 0)
-        {
-            discounts =
-            [
-                new MonobankDiscountDto
-                {
-                    Type = "discount",
-                    Mode = "value",
-                    Value = discountDiffKopecks
-                }
-            ];
-        }
-        else if (discountDiffKopecks < 0)
-        {
-            discounts =
-            [
-                new MonobankDiscountDto
-                {
-                    Type = "extra",
-                    Mode = "value",
-                    Value = Math.Abs(discountDiffKopecks)
-                }
-            ];
-        }
+        var alignedItems = AlignBasketItemsToTotal(fiscalItems, expectedOrderKopecks);
 
         var fiscalRequest = new CreateFiscalInvoiceRequest
         {
-            BasketOrder = fiscalItems,
-            CartDiscounts = discounts,
+            BasketOrder = alignedItems,
+            CartDiscounts = null,
             Destination = $"Оплата замовлення #{order.OrderNumber}",
             Reference = order.PublicId,
             RedirectUrl = redirectUrl,
@@ -887,6 +860,103 @@ public sealed class MonobankService(
             : checked((long)Math.Round(discount.Value, MidpointRounding.AwayFromZero));
 
         return (normType, normMode, diff);
+    }
+
+    /// <summary>
+    /// Пропорційно перераховує ціни позицій у кошику Monobank так, щоб сума всіх рядків (qty * sum)
+    /// точно до копійки збігалася з підсумковою сумою замовлення (з урахуванням знижки промокоду) без передачі cartDiscounts.
+    /// </summary>
+    public static List<MonobankFiscalItemDto> AlignBasketItemsToTotal(
+        IReadOnlyList<MonobankFiscalItemDto> items,
+        long targetTotalKopecks)
+    {
+        if (items.Count == 0 || targetTotalKopecks <= 0)
+        {
+            return items.ToList();
+        }
+
+        var currentSubtotal = items.Sum(i => i.Total);
+        if (currentSubtotal == targetTotalKopecks || currentSubtotal <= 0)
+        {
+            return items.ToList();
+        }
+
+        var lineTargets = new long[items.Count];
+        long assignedSum = 0;
+
+        for (var i = 0; i < items.Count; i++)
+        {
+            var proportional = (long)Math.Round(
+                items[i].Total * (decimal)targetTotalKopecks / currentSubtotal,
+                MidpointRounding.AwayFromZero);
+
+            var intQty = Math.Max(1L, (long)Math.Truncate(items[i].Qty));
+            lineTargets[i] = Math.Max(intQty, proportional);
+            assignedSum += lineTargets[i];
+        }
+
+        // Вирівнюємо похибку округлення на найдорожчій позиції
+        var remainder = targetTotalKopecks - assignedSum;
+        if (remainder != 0)
+        {
+            var maxIdx = 0;
+            for (var i = 1; i < lineTargets.Length; i++)
+            {
+                if (lineTargets[i] > lineTargets[maxIdx])
+                {
+                    maxIdx = i;
+                }
+            }
+
+            lineTargets[maxIdx] = Math.Max(1L, lineTargets[maxIdx] + remainder);
+        }
+
+        var result = new List<MonobankFiscalItemDto>(items.Count + 2);
+        for (var i = 0; i < items.Count; i++)
+        {
+            var item = items[i];
+            var lineTarget = lineTargets[i];
+            var qty = Math.Max(1L, (long)Math.Truncate(item.Qty));
+
+            if (item.Qty != qty)
+            {
+                // Дробова кількість (наприклад вага) — підганяємо ціну одиниці
+                var adjustedSum = Math.Max(1L, (long)Math.Round(lineTarget / item.Qty, MidpointRounding.AwayFromZero));
+                result.Add(item with { Sum = adjustedSum, Total = lineTarget });
+                continue;
+            }
+
+            var baseUnitSum = lineTarget / qty;
+            var extraKopecks = lineTarget % qty;
+
+            if (extraKopecks == 0)
+            {
+                result.Add(item with { Sum = baseUnitSum, Total = baseUnitSum * qty });
+            }
+            else
+            {
+                // Розбиваємо на 2 рядки з цілою ціною за одиницю, щоб у кожному рядку виконувалося total == qty * sum
+                var baseQty = qty - extraKopecks;
+                if (baseQty > 0)
+                {
+                    result.Add(item with
+                    {
+                        Qty = baseQty,
+                        Sum = baseUnitSum,
+                        Total = baseUnitSum * baseQty
+                    });
+                }
+
+                result.Add(item with
+                {
+                    Qty = extraKopecks,
+                    Sum = baseUnitSum + 1,
+                    Total = (baseUnitSum + 1) * extraKopecks
+                });
+            }
+        }
+
+        return result;
     }
 
     private string BuildOrderRedirectUrl(string orderPublicId)

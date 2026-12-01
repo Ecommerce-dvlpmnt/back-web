@@ -123,6 +123,8 @@ public sealed class OrderService(
             order.TotalProfit += (product.Price - product.DropPrice) * quantity;
         }
 
+        // Спочатку застосовуємо промокод (якщо вказано окремо), щоб реферальна винагорода рахувалась від фактичної суми зі знижкою
+        await referralService.AttachPromoCodeAsync(order, request.PromoCode, cancellationToken);
         await referralService.AttachReferrerAsync(order, request.ReferralCode, cancellationToken);
 
         dbContext.Orders.Add(order);
@@ -996,7 +998,8 @@ public sealed class OrderService(
                     item.UnitPrice,
                     item.UnitPrice * item.Quantity))
                 .ToArray(),
-            ReferrerId: order.ReferrerId);
+            ReferrerId: order.ReferrerId,
+            DiscountAmount: order.DiscountAmount);
     }
 
     private static AdminOrderDetailResponse MapToAdminDetailResponse(Order order)

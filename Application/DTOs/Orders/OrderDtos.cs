@@ -43,6 +43,9 @@ public sealed record CreateOrderRequest
     [StringLength(32)]
     public string? ReferralCode { get; init; }
 
+    [StringLength(32)]
+    public string? PromoCode { get; init; }
+
     [Required, MinLength(1)]
     public required IReadOnlyList<CreateOrderItemRequest> Items { get; init; }
 }
@@ -76,7 +79,8 @@ public sealed record OrderResponse(
     decimal TotalPrice,
     DateTime CreatedAt,
     IReadOnlyList<OrderItemResponse> Items,
-    Guid? ReferrerId = null);
+    Guid? ReferrerId = null,
+    decimal DiscountAmount = 0m);
 
 /// <summary>An order line returned by the API.</summary>
 public sealed record OrderItemResponse(

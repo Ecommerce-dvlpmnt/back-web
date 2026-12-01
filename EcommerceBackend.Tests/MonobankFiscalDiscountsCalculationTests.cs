@@ -78,6 +78,47 @@ public sealed class MonobankFiscalDiscountsCalculationTests
         Assert.Equal(5500, amount);
     }
 
+    [Fact]
+    public void AlignBasketItemsToTotal_DistributesPromoDiscount_ExactToKopeck()
+    {
+        // Товар 1: 3 шт * 59.00 грн (5900 коп) = 17700 коп
+        // Товар 2: 1 шт * 1099.00 грн (109900 коп) = 109900 коп
+        // Разом 127600 коп. Промокод -5% -> 121220 коп.
+        var items = new List<MonobankFiscalItemDto>
+        {
+            new() { Name = "Кулі", Qty = 3, Sum = 5900, Total = 17700, Tax = [0] },
+            new() { Name = "Ялинка", Qty = 1, Sum = 109900, Total = 109900, Tax = [0] }
+        };
+
+        var aligned = EcommerceBackend.Application.Services.MonobankService.AlignBasketItemsToTotal(items, 121220);
+
+        Assert.Equal(121220, aligned.Sum(i => i.Total));
+        foreach (var line in aligned)
+        {
+            Assert.Equal((long)Math.Round(line.Qty * line.Sum, MidpointRounding.AwayFromZero), line.Total);
+            Assert.True(line.Sum > 0);
+        }
+    }
+
+    [Fact]
+    public void AlignBasketItemsToTotal_SplitsRowWhenQuantityDoesNotDivideEvenly()
+    {
+        // 3 шт по 100.00 грн = 30000 коп. Промокод -10% + округлення -> цільова сума 10001 коп (не ділиться на 3)
+        var items = new List<MonobankFiscalItemDto>
+        {
+            new() { Name = "Товар", Qty = 3, Sum = 10000, Total = 30000, Tax = [0] }
+        };
+
+        var aligned = EcommerceBackend.Application.Services.MonobankService.AlignBasketItemsToTotal(items, 10001);
+
+        Assert.Equal(10001, aligned.Sum(i => i.Total));
+        Assert.Equal(3, aligned.Sum(i => (long)i.Qty));
+        foreach (var line in aligned)
+        {
+            Assert.Equal((long)Math.Round(line.Qty * line.Sum, MidpointRounding.AwayFromZero), line.Total);
+        }
+    }
+
     private static long CalculateInvoiceAmount(
         IReadOnlyList<MonobankFiscalItemDto> basket,
         IReadOnlyList<MonobankDiscountDto>? cartDiscounts)

@@ -55,6 +55,33 @@ public sealed class ReferralService(
             return true;
         }
 
+        // Якщо промокод вже застосований через окреме поле PromoCode, не застосовуємо другий промокод поверх
+        if (order.PromoCodeId.HasValue)
+        {
+            return false;
+        }
+
+        return await AttachPromoCodeAsync(order, normalized, cancellationToken);
+    }
+
+    public async Task<bool> AttachPromoCodeAsync(
+        Order order,
+        string? promoCode,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(order);
+
+        if (order.PromoCodeId.HasValue)
+        {
+            return false;
+        }
+
+        var normalized = promoCode?.Trim().ToUpperInvariant();
+        if (string.IsNullOrEmpty(normalized))
+        {
+            return false;
+        }
+
         var promo = dbContext.Database.IsRelational()
             ? await dbContext.PromoCodes
                 .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE UPPER(\"Code\") = {normalized} FOR UPDATE")
