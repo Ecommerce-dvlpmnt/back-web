@@ -671,25 +671,55 @@ public sealed class ProductService(
             .ToList();
     }
 
+    private static readonly System.Text.RegularExpressions.Regex PackCountRegex = new(
+        @"(?<![\p{L}\p{N}])(\d+)\s*(?:шт\.?|штук|од\.?)(?![\p{L}\p{N}])",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
+    private static readonly System.Text.RegularExpressions.Regex LengthDimensionRegex = new(
+        @"(\d+([.,]\d+)?)\s*(м|см)\b",
+        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Compiled);
+
     private static string ExtractHeight(string name, string? attributesJson)
     {
-        var match = System.Text.RegularExpressions.Regex.Match(name, @"(\d+([.,]\d+)?)\s*(м|см)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (match.Success)
-            return match.Value;
+        var packMatch = PackCountRegex.Match(name);
+        if (packMatch.Success)
+            return $"{packMatch.Groups[1].Value} шт";
+
+        var lengthMatch = LengthDimensionRegex.Match(name);
+        if (lengthMatch.Success)
+            return lengthMatch.Value;
 
         if (!string.IsNullOrWhiteSpace(attributesJson))
         {
             try
             {
                 using var doc = System.Text.Json.JsonDocument.Parse(attributesJson);
-                if (doc.RootElement.TryGetProperty("Висота", out var hProp))
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Object)
                 {
-                    var hStr = hProp.GetString();
-                    if (!string.IsNullOrWhiteSpace(hStr))
+                    foreach (var key in new[] { "Кількість", "Штук", "Висота", "Довжина", "Розмір" })
                     {
-                        var hMatch = System.Text.RegularExpressions.Regex.Match(hStr, @"(\d+([.,]\d+)?)\s*(м|см)\b", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-                        if (hMatch.Success) return hMatch.Value;
-                        return hStr;
+                        if (!doc.RootElement.TryGetProperty(key, out var prop))
+                            continue;
+
+                        var raw = prop.ValueKind == System.Text.Json.JsonValueKind.Number
+                            ? prop.GetRawText()
+                            : prop.GetString();
+
+                        if (string.IsNullOrWhiteSpace(raw))
+                            continue;
+
+                        var attrPack = PackCountRegex.Match(raw);
+                        if (attrPack.Success)
+                            return $"{attrPack.Groups[1].Value} шт";
+
+                        if (key is "Кількість" or "Штук" && int.TryParse(raw.Trim(), out var count) && count > 0)
+                            return $"{count} шт";
+
+                        var attrLength = LengthDimensionRegex.Match(raw);
+                        if (attrLength.Success)
+                            return attrLength.Value;
+
+                        return raw.Trim();
                     }
                 }
             }
