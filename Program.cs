@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.Json.Serialization;
 using System.Threading.RateLimiting;
 using EcommerceBackend.Application.Interfaces;
+using EcommerceBackend.Application.Options;
 using EcommerceBackend.Application.Security;
 using EcommerceBackend.Application.Services;
 using EcommerceBackend.Data;
@@ -216,6 +217,44 @@ builder.Services.AddHttpClient<INovaPoshtaClient, NovaPoshtaClient>(client =>
     PooledConnectionLifetime = TimeSpan.FromMinutes(10)
 });
 builder.Services.AddHostedService<NovaPoshtaWarmupService>();
+builder.Services.Configure<MetaCapiOptions>(
+    builder.Configuration.GetSection(MetaCapiOptions.SectionName));
+builder.Services.PostConfigure<MetaCapiOptions>(options =>
+{
+    if (!options.Enabled && bool.TryParse(builder.Configuration["META_CAPI_ENABLED"], out var envEnabled))
+    {
+        options.Enabled = envEnabled;
+    }
+
+    if (string.IsNullOrWhiteSpace(options.PixelId))
+    {
+        options.PixelId = builder.Configuration["META_CAPI_PIXEL_ID"] ?? string.Empty;
+    }
+
+    if (string.IsNullOrWhiteSpace(options.AccessToken))
+    {
+        options.AccessToken = builder.Configuration["META_CAPI_ACCESS_TOKEN"] ?? string.Empty;
+    }
+
+    if (!string.IsNullOrWhiteSpace(builder.Configuration["META_CAPI_API_VERSION"]))
+    {
+        options.ApiVersion = builder.Configuration["META_CAPI_API_VERSION"]!;
+    }
+
+    if (string.IsNullOrWhiteSpace(options.TestEventCode))
+    {
+        options.TestEventCode = builder.Configuration["META_CAPI_TEST_EVENT_CODE"];
+    }
+
+    if (string.IsNullOrWhiteSpace(options.ApiVersion))
+    {
+        options.ApiVersion = MetaConversionsService.DefaultApiVersion;
+    }
+});
+builder.Services.AddHttpClient<IMetaConversionsService, MetaConversionsService>(client =>
+{
+    client.Timeout = TimeSpan.FromSeconds(5);
+});
 builder.Services.AddHttpClient<IMonobankService, MonobankService>(client =>
 {
     client.Timeout = TimeSpan.FromSeconds(20);

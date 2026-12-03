@@ -22,7 +22,8 @@ public sealed class MonobankService(
     AppDbContext dbContext,
     IConfiguration configuration,
     ILogger<MonobankService> logger,
-    IHttpContextAccessor? httpContextAccessor = null) : IMonobankService
+    IHttpContextAccessor? httpContextAccessor = null,
+    IMetaConversionsService? metaConversionsService = null) : IMonobankService
 {
     private const string DefaultBaseUrl = "https://api.monobank.ua";
     private const string DefaultPublicSiteUrl = "https://www.jingledecor.com.ua";
@@ -372,6 +373,7 @@ public sealed class MonobankService(
             .Where(o => o.PublicId == normalizedId)
             .Select(o => new
             {
+                o.Id,
                 o.PublicId,
                 o.OrderNumber,
                 o.TotalPrice,
@@ -413,6 +415,7 @@ public sealed class MonobankService(
                         .Where(o => o.PublicId == normalizedId)
                         .Select(o => new
                         {
+                            o.Id,
                             o.PublicId,
                             o.OrderNumber,
                             o.TotalPrice,
@@ -447,7 +450,8 @@ public sealed class MonobankService(
             InvoiceId: order.ExternalPaymentId,
             IsPaid: isPaid,
             CanRetryPayment: canRetry,
-            ReceiptAvailable: receiptAvailable);
+            ReceiptAvailable: receiptAvailable,
+            MetaEventId: MetaConversionsService.BuildPurchaseEventId(order.Id));
     }
 
     public async Task<MonobankFiscalChecksResponse> GetFiscalChecksAsync(
@@ -582,7 +586,8 @@ public sealed class MonobankService(
                 o.PublicId,
                 o.TotalPrice,
                 o.PaymentStatus,
-                o.ExternalPaymentId
+                o.ExternalPaymentId,
+                o.MetaPurchaseSent
             })
             .FirstOrDefaultAsync(cancellationToken);
 
@@ -598,6 +603,14 @@ public sealed class MonobankService(
         // 1. Ідемпотентність: якщо замовлення вже оплачене і це не повернення коштів — нічого не перезаписуємо
         if (orderSnapshot.PaymentStatus == PaymentStatus.Paid && normalizedStatus != "reversed")
         {
+            if (normalizedStatus == "success"
+                && !orderSnapshot.MetaPurchaseSent
+                && metaConversionsService is not null
+                && string.Equals(orderSnapshot.ExternalPaymentId, invoiceId, StringComparison.Ordinal))
+            {
+                await metaConversionsService.TrySendPurchaseForOrderAsync(orderSnapshot.Id, cancellationToken);
+            }
+
             logger.LogInformation(
                 "Order {OrderPublicId} is already Paid (ExternalPaymentId={ExistingInvoice}). Skipping webhook {InvoiceId} ({Status}).",
                 orderSnapshot.PublicId, orderSnapshot.ExternalPaymentId, invoiceId, normalizedStatus);
@@ -660,6 +673,12 @@ public sealed class MonobankService(
                 };
 
                 var confirmation = await orderService.ProcessPaymentWebhookAsync(webhookRequest, cancellationToken);
+
+                if (metaConversionsService is not null)
+                {
+                    await metaConversionsService.TrySendPurchaseForOrderAsync(orderSnapshot.Id, cancellationToken);
+                }
+
                 return confirmation;
             }
 

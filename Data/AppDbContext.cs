@@ -358,6 +358,12 @@ public class AppDbContext : DbContext
         e.Property(x => x.ReferralRewardStatus).HasColumnName("ReferralRewardStatus").HasMaxLength(20).HasConversion<string>().HasDefaultValue(ReferralRewardStatus.None);
         e.Property(x => x.PromoCodeId).HasColumnName("PromoCodeId");
         e.Property(x => x.DiscountAmount).HasColumnName("DiscountAmount").HasPrecision(10, 2).HasDefaultValue(0m);
+        e.Property(x => x.Fbp).HasColumnName("Fbp").HasMaxLength(255);
+        e.Property(x => x.Fbc).HasColumnName("Fbc").HasMaxLength(500);
+        e.Property(x => x.ClientIpAddress).HasColumnName("ClientIpAddress").HasMaxLength(64);
+        e.Property(x => x.ClientUserAgent).HasColumnName("ClientUserAgent").HasMaxLength(512);
+        e.Property(x => x.EventSourceUrl).HasColumnName("EventSourceUrl").HasMaxLength(1000);
+        e.Property(x => x.MetaPurchaseSent).HasColumnName("MetaPurchaseSent").HasDefaultValue(false).IsRequired();
         e.Property(x => x.AdminComment).HasColumnName("AdminComment");
         e.Property(x => x.CreatedAt).HasColumnName("CreatedAt").HasColumnType("timestamptz").HasDefaultValueSql("CURRENT_TIMESTAMP");
         e.Property(x => x.UpdatedAt).HasColumnName("UpdatedAt").HasColumnType("timestamptz").HasDefaultValueSql("CURRENT_TIMESTAMP");
