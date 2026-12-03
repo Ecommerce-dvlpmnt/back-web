@@ -46,7 +46,8 @@ public sealed record MonobankOrderPaymentStatusResponse(
     string? InvoiceId,
     bool IsPaid,
     bool CanRetryPayment,
-    bool ReceiptAvailable);
+    bool ReceiptAvailable,
+    string? MetaEventId = null);
 
 /// <summary>Payload received from Monobank webhook upon payment completion or status change.</summary>
 public sealed record MonobankWebhookPayload

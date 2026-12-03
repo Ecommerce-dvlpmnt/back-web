@@ -40,11 +40,27 @@ public sealed record CreateOrderRequest
 
     public PaymentMethod PaymentMethod { get; init; } = PaymentMethod.CashOnDelivery;
 
+    /// <summary>Optional payment provider hint when PaymentMethod is Online ("Monobank" or "IBAN").</summary>
+    [StringLength(20)]
+    public string? PaymentProvider { get; init; }
+
     [StringLength(32)]
     public string? ReferralCode { get; init; }
 
     [StringLength(32)]
     public string? PromoCode { get; init; }
+
+    /// <summary>Meta browser cookie (_fbp) for Conversions API attribution.</summary>
+    [StringLength(255)]
+    public string? Fbp { get; init; }
+
+    /// <summary>Meta click ID cookie (_fbc) for Conversions API attribution.</summary>
+    [StringLength(500)]
+    public string? Fbc { get; init; }
+
+    /// <summary>Checkout page URL where the order was initiated.</summary>
+    [StringLength(1000)]
+    public string? EventSourceUrl { get; init; }
 
     [Required, MinLength(1)]
     public required IReadOnlyList<CreateOrderItemRequest> Items { get; init; }
@@ -80,7 +96,8 @@ public sealed record OrderResponse(
     DateTime CreatedAt,
     IReadOnlyList<OrderItemResponse> Items,
     Guid? ReferrerId = null,
-    decimal DiscountAmount = 0m);
+    decimal DiscountAmount = 0m,
+    string? MetaEventId = null);
 
 /// <summary>An order line returned by the API.</summary>
 public sealed record OrderItemResponse(

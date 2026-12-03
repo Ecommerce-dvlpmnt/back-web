@@ -389,6 +389,16 @@ namespace EcommerceBackend.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("CampaignId");
 
+                    b.Property<string>("ClientIpAddress")
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("ClientIpAddress");
+
+                    b.Property<string>("ClientUserAgent")
+                        .HasMaxLength(512)
+                        .HasColumnType("character varying(512)")
+                        .HasColumnName("ClientUserAgent");
+
                     b.Property<DateTime>("CreatedAt")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("timestamptz")
@@ -449,10 +459,31 @@ namespace EcommerceBackend.Migrations
                         .HasDefaultValue(0m)
                         .HasColumnName("DiscountAmount");
 
+                    b.Property<string>("EventSourceUrl")
+                        .HasMaxLength(1000)
+                        .HasColumnType("character varying(1000)")
+                        .HasColumnName("EventSourceUrl");
+
                     b.Property<string>("ExternalPaymentId")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
                         .HasColumnName("ExternalPaymentId");
+
+                    b.Property<string>("Fbc")
+                        .HasMaxLength(500)
+                        .HasColumnType("character varying(500)")
+                        .HasColumnName("Fbc");
+
+                    b.Property<string>("Fbp")
+                        .HasMaxLength(255)
+                        .HasColumnType("character varying(255)")
+                        .HasColumnName("Fbp");
+
+                    b.Property<bool>("MetaPurchaseSent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("MetaPurchaseSent");
 
                     b.Property<int>("OrderNumber")
                         .ValueGeneratedOnAdd()

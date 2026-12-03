@@ -33,6 +33,12 @@ public class Order : ITrackableEntity
     public ReferralRewardStatus ReferralRewardStatus { get; set; } = ReferralRewardStatus.None;
     public Guid? PromoCodeId { get; set; }
     public decimal DiscountAmount { get; set; }
+    public string? Fbp { get; set; }
+    public string? Fbc { get; set; }
+    public string? ClientIpAddress { get; set; }
+    public string? ClientUserAgent { get; set; }
+    public string? EventSourceUrl { get; set; }
+    public bool MetaPurchaseSent { get; set; }
     public string? AdminComment { get; set; }
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }

@@ -5,6 +5,7 @@ using EcommerceBackend.Application.Interfaces;
 using EcommerceBackend.Data;
 using EcommerceBackend.Domain.Entities;
 using EcommerceBackend.Domain.Enums;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
 namespace EcommerceBackend.Application.Services;
@@ -15,7 +16,9 @@ public sealed class OrderService(
     ITelegramBotClient telegramBotClient,
     IAuditLogService auditLogService,
     ILogger<OrderService>? logger = null,
-    ICatalogCacheInvalidator? cacheInvalidator = null) : IOrderService
+    ICatalogCacheInvalidator? cacheInvalidator = null,
+    IHttpContextAccessor? httpContextAccessor = null,
+    IMetaConversionsService? metaConversionsService = null) : IOrderService
 {
     public async Task<OrderResponse> CreateAsync(
         CreateOrderRequest request,
@@ -82,6 +85,10 @@ public sealed class OrderService(
         }
 
         var now = DateTime.UtcNow;
+        var (clientIpAddress, clientUserAgent) = ClientRequestMetadataExtractor.Extract(httpContextAccessor?.HttpContext);
+        var paymentProvider = string.IsNullOrWhiteSpace(request.PaymentProvider)
+            ? null
+            : request.PaymentProvider.Trim();
 
         var order = new Order
         {
@@ -97,7 +104,14 @@ public sealed class OrderService(
             DeliveryWarehouseRef = request.DeliveryWarehouseRef,
             DeliveryWarehouseName = warehouseName,
             PaymentMethod = request.PaymentMethod,
+            PaymentProvider = paymentProvider,
             OrderStatus = OrderStatus.New,
+            Fbp = string.IsNullOrWhiteSpace(request.Fbp) ? null : request.Fbp.Trim(),
+            Fbc = string.IsNullOrWhiteSpace(request.Fbc) ? null : request.Fbc.Trim(),
+            ClientIpAddress = clientIpAddress,
+            ClientUserAgent = clientUserAgent,
+            EventSourceUrl = string.IsNullOrWhiteSpace(request.EventSourceUrl) ? null : request.EventSourceUrl.Trim(),
+            MetaPurchaseSent = false,
             CreatedAt = now,
             UpdatedAt = now
         };
@@ -165,14 +179,22 @@ public sealed class OrderService(
                 .FirstOrDefaultAsync(p => p.Id == order.PromoCodeId.Value, cancellationToken);
         }
 
-        // Для накладеного платежу надсилаємо сповіщення адмінам одразу.
-        // Для онлайн-оплати (Monobank) надсилаємо повну картку замовлення в момент фактичної оплати (ConfirmPaymentAsync),
-        // щоб у бот не летіли неоплачені чернетки зі статусом "Нове".
-        if (order.PaymentMethod != PaymentMethod.Online)
+        // Для накладеного платежу та оплати за IBAN надсилаємо сповіщення адмінам та подію Meta CAPI Purchase одразу.
+        // Для онлайн-оплати Monobank надсилаємо їх у момент фактичної оплати (вебхук Monobank success).
+        var isIbanPayment = order.PaymentMethod == PaymentMethod.Online
+            && string.Equals(order.PaymentProvider, "IBAN", StringComparison.OrdinalIgnoreCase);
+
+        if (order.PaymentMethod != PaymentMethod.Online || isIbanPayment)
         {
             _ = telegramBotClient.SendAdminNewOrderNotificationAsync(
                 BuildAdminOrderNotificationDto(order, attachedPromo, attachedPartner),
                 CancellationToken.None);
+        }
+
+        if ((order.PaymentMethod == PaymentMethod.CashOnDelivery || isIbanPayment)
+            && metaConversionsService is not null)
+        {
+            await metaConversionsService.TrySendPurchaseForOrderAsync(order.Id, cancellationToken);
         }
 
         logger?.LogInformation(
@@ -999,7 +1021,8 @@ public sealed class OrderService(
                     item.UnitPrice * item.Quantity))
                 .ToArray(),
             ReferrerId: order.ReferrerId,
-            DiscountAmount: order.DiscountAmount);
+            DiscountAmount: order.DiscountAmount,
+            MetaEventId: MetaConversionsService.BuildPurchaseEventId(order.Id));
     }
 
     private static AdminOrderDetailResponse MapToAdminDetailResponse(Order order)
