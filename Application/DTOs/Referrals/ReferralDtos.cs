@@ -240,7 +240,8 @@ public sealed record AdminBotOrderNotificationDto(
     decimal ReferralRewardAmount,
     DateTime CreatedAt,
     IReadOnlyList<AdminBotOrderItemDto> Items,
-    PaymentStatus PaymentStatus = PaymentStatus.Pending);
+    PaymentStatus PaymentStatus = PaymentStatus.Pending,
+    decimal TotalProfit = 0m);
 
 public sealed record AdminBotOrdersPageDto(
     string Filter,

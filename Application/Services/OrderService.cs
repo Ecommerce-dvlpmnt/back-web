@@ -609,7 +609,8 @@ public sealed class OrderService(
                     i.UnitPrice,
                     i.UnitPrice * i.Quantity))
                 .ToArray(),
-            order.PaymentStatus);
+            order.PaymentStatus,
+            order.TotalProfit);
 
     public async Task<OrderPaymentConfirmationResponse> ProcessPaymentWebhookAsync(
         PaymentWebhookRequest request,

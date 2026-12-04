@@ -515,13 +515,18 @@ public sealed class TelegramBotClient(
             builder.AppendLine("🏷 Промо/Реферал: <i>пряме замовлення</i>");
         }
 
-        builder.Append(
+        builder.AppendLine(
             string.Format(
                 CultureInfo.InvariantCulture,
                 "💰 <b>Загальна сума: {0:0.00} грн</b>",
                 order.TotalPrice));
+        builder.AppendLine(
+            string.Format(
+                CultureInfo.InvariantCulture,
+                "📈 Маржа: <b>{0:0.00} грн</b>",
+                order.TotalProfit));
 
-        return builder.ToString();
+        return builder.ToString().TrimEnd();
     }
 
     public static string FormatOrderPaymentStatus(PaymentMethod paymentMethod, PaymentStatus paymentStatus) =>
