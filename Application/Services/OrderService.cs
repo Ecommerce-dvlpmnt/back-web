@@ -165,15 +165,12 @@ public sealed class OrderService(
                 .FirstOrDefaultAsync(p => p.Id == order.PromoCodeId.Value, cancellationToken);
         }
 
-        // Для накладеного платежу надсилаємо сповіщення адмінам одразу.
-        // Для онлайн-оплати (Monobank) надсилаємо повну картку замовлення в момент фактичної оплати (ConfirmPaymentAsync),
-        // щоб у бот не летіли неоплачені чернетки зі статусом "Нове".
-        if (order.PaymentMethod != PaymentMethod.Online)
-        {
-            _ = telegramBotClient.SendAdminNewOrderNotificationAsync(
-                BuildAdminOrderNotificationDto(order, attachedPromo, attachedPartner),
-                CancellationToken.None);
-        }
+        // Сповіщення адмінам надсилаємо одразу для всіх способів оплати:
+        // повідомлення містить поточний стан оплати (наприклад, «очікує оплати»),
+        // тому адміни бачать замовлення навіть якщо оплата ще не пройшла або не вдалася.
+        _ = telegramBotClient.SendAdminNewOrderNotificationAsync(
+            BuildAdminOrderNotificationDto(order, attachedPromo, attachedPartner),
+            CancellationToken.None);
 
         logger?.LogInformation(
             "Замовлення #{OrderNumber} успішно створено (PublicId: {PublicId}). Позицій: {ItemCount}, загальна сума: {TotalPrice} грн.",
@@ -553,24 +550,11 @@ public sealed class OrderService(
         var adminNotificationSent = false;
         if (newlyPaid)
         {
-            PromoCode? attachedPromo = null;
-            if (order.PromoCodeId.HasValue)
-            {
-                attachedPromo = await dbContext.PromoCodes
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.Id == order.PromoCodeId.Value, CancellationToken.None);
-            }
-
-            Partner? attachedPartner = null;
-            if (order.ReferrerId.HasValue)
-            {
-                attachedPartner = await dbContext.Partners
-                    .AsNoTracking()
-                    .FirstOrDefaultAsync(p => p.Id == order.ReferrerId.Value, CancellationToken.None);
-            }
-
-            adminNotificationSent = await telegramBotClient.SendAdminNewOrderNotificationAsync(
-                BuildAdminOrderNotificationDto(order, attachedPromo, attachedPartner),
+            // Повну картку замовлення адміни вже отримали при створенні,
+            // тому тут шлемо лише коротке підтвердження оплати без дублювання.
+            adminNotificationSent = await telegramBotClient.SendAdminOrderPaidNotificationAsync(
+                order.OrderNumber,
+                order.TotalPrice,
                 CancellationToken.None);
         }
 
