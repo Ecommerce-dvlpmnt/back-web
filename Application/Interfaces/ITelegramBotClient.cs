@@ -114,6 +114,12 @@ public interface ITelegramBotClient
         CancellationToken cancellationToken = default) =>
         Task.FromResult(true);
 
+    Task<bool> SendAdminOrderPaidNotificationAsync(
+        int orderNumber,
+        decimal totalPrice,
+        CancellationToken cancellationToken = default) =>
+        Task.FromResult(true);
+
     Task<bool> SendAdminPayoutRequestNotificationAsync(
         AdminPayoutResponse payout,
         CancellationToken cancellationToken = default) =>

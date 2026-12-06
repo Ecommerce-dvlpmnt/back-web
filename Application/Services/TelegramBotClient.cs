@@ -416,6 +416,35 @@ public sealed class TelegramBotClient(
         ]);
     }
 
+    public async Task<bool> SendAdminOrderPaidNotificationAsync(
+        int orderNumber,
+        decimal totalPrice,
+        CancellationToken cancellationToken = default)
+    {
+        var adminIds = TelegramBotMenu.GetAdminOrderNotificationChatIds(configuration);
+        if (adminIds.Count == 0)
+        {
+            return false;
+        }
+
+        var text = string.Format(
+            CultureInfo.InvariantCulture,
+            "✅ <b>Замовлення #{0} оплачено</b>\n💰 Сума: <b>{1:0.00} грн</b>",
+            orderNumber,
+            totalPrice);
+        var anySent = false;
+
+        foreach (var adminId in adminIds)
+        {
+            if (await SendMessageCoreAsync(adminId, Guid.Empty, text, null, cancellationToken))
+            {
+                anySent = true;
+            }
+        }
+
+        return anySent;
+    }
+
     public async Task<bool> SendAdminPayoutRequestNotificationAsync(
         AdminPayoutResponse payout,
         CancellationToken cancellationToken = default)
