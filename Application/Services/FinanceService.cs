@@ -10,7 +10,7 @@ namespace EcommerceBackend.Application.Services;
 
 public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService currencyRateService) : IFinanceService
 {
-    private const decimal DefaultFallbackUsdRate = 46.00m;
+    private const decimal DefaultFallbackUsdRate = 45.32m;
     private static readonly TimeZoneInfo KyivTimeZone = ResolveKyivTimeZone();
     private static readonly OrderStatus[] ExcludedStatuses =
     [
@@ -22,7 +22,7 @@ public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService 
     public async Task<PartnersSummaryResponse> GetPartnersSummaryAsync(CancellationToken cancellationToken = default)
     {
         var usdRate = await currencyRateService.GetUsdRateAsync(null, cancellationToken);
-        if (usdRate <= 0m) usdRate = DefaultFallbackUsdRate;
+        if (usdRate <= 0m) usdRate = 45.32m;
 
         // 1. Fetch valid orders for revenue and drop cost
         var validOrders = await dbContext.Orders
