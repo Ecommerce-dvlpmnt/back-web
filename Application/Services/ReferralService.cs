@@ -1185,6 +1185,7 @@ public sealed class ReferralService(
         var orders = await dbContext.Orders
             .AsNoTracking()
             .Include(o => o.Items)
+                .ThenInclude(i => i.Product)
             .Include(o => o.Referrer)
             .Include(o => o.PromoCode)
             .OrderByDescending(o => o.CreatedAt)
@@ -1234,6 +1235,7 @@ public sealed class ReferralService(
 
         var orders = await query
             .Include(o => o.Items)
+                .ThenInclude(i => i.Product)
             .Include(o => o.Referrer)
             .Include(o => o.PromoCode)
             .OrderByDescending(o => o.CreatedAt)
@@ -1257,6 +1259,7 @@ public sealed class ReferralService(
         var order = await dbContext.Orders
             .AsNoTracking()
             .Include(o => o.Items)
+                .ThenInclude(i => i.Product)
             .Include(o => o.Referrer)
             .Include(o => o.PromoCode)
             .FirstOrDefaultAsync(o => o.OrderNumber == orderNumber, cancellationToken);
@@ -1288,9 +1291,12 @@ public sealed class ReferralService(
                     i.ProductNameSnapshot,
                     i.Quantity,
                     i.UnitPrice,
-                    i.UnitPrice * i.Quantity))
+                    i.UnitPrice * i.Quantity,
+                    i.Product?.Slug))
                 .ToArray(),
-            o.PaymentStatus);
+            o.PaymentStatus,
+            o.TotalProfit,
+            o.CustomerComment);
 
     private static PromoCodeResponse MapToPromoCodeResponse(PromoCode promo) =>
         new(

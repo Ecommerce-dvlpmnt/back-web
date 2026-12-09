@@ -16,10 +16,20 @@ public sealed class TelegramBotClient(
     ILogger<TelegramBotClient> logger) : ITelegramBotClient
 {
     public const string HttpClientName = "TelegramBot";
+    public const string DefaultPublicSiteUrl = "https://www.jingledecor.com.ua";
     private static readonly TimeSpan FastApiRequestTimeout = TimeSpan.FromSeconds(10);
+    private static readonly TelegramLinkPreviewOptions DisabledLinkPreviewOptions = new(true);
 
     private string? GetBotToken() =>
         (configuration["Telegram:BotToken"] ?? configuration["TELEGRAM_BOT_TOKEN"])?.Trim();
+
+    private string GetPublicSiteUrl()
+    {
+        var configured = configuration["Referral:PublicSiteUrl"] ?? configuration["REFERRAL_PUBLIC_SITE_URL"];
+        return string.IsNullOrWhiteSpace(configured)
+            ? DefaultPublicSiteUrl
+            : configured.Trim().TrimEnd('/');
+    }
 
     public async Task<IReadOnlyList<TelegramUpdate>> GetUpdatesAsync(
         long offset,
@@ -282,7 +292,7 @@ public sealed class TelegramBotClient(
             var client = httpClientFactory.CreateClient(HttpClientName);
             using var response = await client.PostAsJsonAsync(
                 BuildBotApiUri(botToken, "editMessageText"),
-                new TelegramEditMessageTextRequest(chatId, messageId, text, "HTML", inlineMarkup),
+                new TelegramEditMessageTextRequest(chatId, messageId, text, "HTML", inlineMarkup, DisabledLinkPreviewOptions),
                 timeoutCts.Token);
 
             return response.IsSuccessStatusCode;
@@ -390,7 +400,7 @@ public sealed class TelegramBotClient(
             return false;
         }
 
-        var text = FormatAdminOrderMessage(order, isNewOrderNotification: true);
+        var text = FormatAdminOrderMessage(order, isNewOrderNotification: true, publicSiteUrl: GetPublicSiteUrl());
         var inlineMarkup = CreateNewOrderAdminInlineMarkup(order.OrderNumber);
         var anySent = false;
 
@@ -472,8 +482,15 @@ public sealed class TelegramBotClient(
         return anySent;
     }
 
-    public static string FormatAdminOrderMessage(AdminBotOrderNotificationDto order, bool isNewOrderNotification = false)
+    public static string FormatAdminOrderMessage(
+        AdminBotOrderNotificationDto order,
+        bool isNewOrderNotification = false,
+        string? publicSiteUrl = null)
     {
+        var resolvedSiteUrl = string.IsNullOrWhiteSpace(publicSiteUrl)
+            ? DefaultPublicSiteUrl
+            : publicSiteUrl.Trim().TrimEnd('/');
+
         var builder = new StringBuilder();
         var headerPrefix = isNewOrderNotification
             ? (order.PaymentMethod == PaymentMethod.Online && order.PaymentStatus == PaymentStatus.Paid
@@ -495,16 +512,26 @@ public sealed class TelegramBotClient(
         }
 
         builder.AppendLine($"💳 Оплата: {FormatOrderPaymentStatus(order.PaymentMethod, order.PaymentStatus)}");
+        if (!string.IsNullOrWhiteSpace(order.CustomerComment))
+        {
+            builder.AppendLine($"💬 Коментар: <i>{WebUtility.HtmlEncode(order.CustomerComment.Trim())}</i>");
+        }
 
         builder.AppendLine();
         builder.AppendLine("📋 <b>Позиції:</b>");
         foreach (var item in order.Items)
         {
+            var encodedName = WebUtility.HtmlEncode(item.ProductName);
+            var cleanSlug = item.ProductSlug?.Trim().Trim('/');
+            var formattedProductTitle = !string.IsNullOrWhiteSpace(cleanSlug)
+                ? $"<a href=\"{WebUtility.HtmlEncode($"{resolvedSiteUrl}/product/{cleanSlug}")}\">{encodedName}</a>"
+                : encodedName;
+
             builder.AppendLine(
                 string.Format(
                     CultureInfo.InvariantCulture,
                     "• {0} × {1} шт. — <b>{2:0.00} грн</b> ({3:0.00} грн/шт.)",
-                    WebUtility.HtmlEncode(item.ProductName),
+                    formattedProductTitle,
                     item.Quantity,
                     item.LineTotal,
                     item.UnitPrice));
@@ -624,7 +651,7 @@ public sealed class TelegramBotClient(
         }
 
         var requestUri = BuildBotApiUri(botToken, "sendMessage");
-        var payload = new TelegramSendMessageRequest(telegramUserId, text, "HTML", replyMarkup);
+        var payload = new TelegramSendMessageRequest(telegramUserId, text, "HTML", replyMarkup, DisabledLinkPreviewOptions);
 
         try
         {
@@ -810,13 +837,19 @@ public sealed class TelegramBotClient(
         }
     }
 
+    private sealed record TelegramLinkPreviewOptions(
+        [property: JsonPropertyName("is_disabled")] bool IsDisabled = true);
+
     private sealed record TelegramSendMessageRequest(
         [property: JsonPropertyName("chat_id")] long ChatId,
         [property: JsonPropertyName("text")] string Text,
         [property: JsonPropertyName("parse_mode")] string ParseMode = "HTML",
         [property: JsonPropertyName("reply_markup")]
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        object? ReplyMarkup = null);
+        object? ReplyMarkup = null,
+        [property: JsonPropertyName("link_preview_options")]
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        TelegramLinkPreviewOptions? LinkPreviewOptions = null);
 
     private sealed record TelegramEditMessageTextRequest(
         [property: JsonPropertyName("chat_id")] long ChatId,
@@ -825,7 +858,10 @@ public sealed class TelegramBotClient(
         [property: JsonPropertyName("parse_mode")] string ParseMode = "HTML",
         [property: JsonPropertyName("reply_markup")]
         [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
-        object? ReplyMarkup = null);
+        object? ReplyMarkup = null,
+        [property: JsonPropertyName("link_preview_options")]
+        [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+        TelegramLinkPreviewOptions? LinkPreviewOptions = null);
 
     private sealed record TelegramAnswerCallbackQueryRequest(
         [property: JsonPropertyName("callback_query_id")] string CallbackQueryId,

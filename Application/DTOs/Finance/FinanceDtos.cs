@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json.Serialization;
 
 namespace EcommerceBackend.Application.DTOs.Finance;
 
@@ -100,3 +101,21 @@ public sealed record UpdatePartnerSettingsRequest
     public string? Role { get; init; }
     public decimal? FixedSharePercent { get; init; }
 }
+
+public sealed record AdSpendWebhookRequest
+{
+    public string? Source { get; init; }
+    public string? Currency { get; init; }
+    public IReadOnlyList<AdSpendWebhookItemDto>? Items { get; init; }
+}
+
+public sealed record AdSpendWebhookItemDto
+{
+    public string? Date { get; init; }
+    public decimal Amount { get; init; }
+    public string? Note { get; init; }
+}
+
+public sealed record AdSpendWebhookResponse(
+    [property: JsonPropertyName("ok")] bool Ok,
+    [property: JsonPropertyName("processed")] int Processed);

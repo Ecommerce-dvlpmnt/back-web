@@ -24,6 +24,9 @@ public sealed class NovaPoshtaWarmupService(
     ];
 
     private static readonly TimeSpan InitialDelay = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan BetweenCallsDelay = TimeSpan.FromMilliseconds(500);
+    private static readonly TimeSpan BetweenCitiesDelay = TimeSpan.FromMilliseconds(2500);
+    private static readonly TimeSpan CityRetryDelay = TimeSpan.FromSeconds(5);
     private static readonly TimeSpan RefreshInterval = TimeSpan.FromHours(10);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -61,11 +64,24 @@ public sealed class NovaPoshtaWarmupService(
 
     private async Task WarmupMajorCitiesAsync(CancellationToken stoppingToken)
     {
-        foreach (var cityName in MajorCities)
+        for (var index = 0; index < MajorCities.Length; index++)
         {
             if (stoppingToken.IsCancellationRequested)
             {
                 break;
+            }
+
+            var cityName = MajorCities[index];
+            if (index > 0)
+            {
+                try
+                {
+                    await Task.Delay(BetweenCitiesDelay, stoppingToken);
+                }
+                catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+                {
+                    break;
+                }
             }
 
             try
@@ -83,9 +99,19 @@ public sealed class NovaPoshtaWarmupService(
                         string.Equals(c.Description.Trim(), cityName, StringComparison.OrdinalIgnoreCase))
                     ?? citiesResult.Data[0];
 
+                await Task.Delay(BetweenCallsDelay, stoppingToken);
+
                 var warehousesResult = await client.GetWarehousesAsync(
                     matchedCity.Ref,
                     cancellationToken: stoppingToken);
+
+                if (!warehousesResult.Success)
+                {
+                    await Task.Delay(CityRetryDelay, stoppingToken);
+                    warehousesResult = await client.GetWarehousesAsync(
+                        matchedCity.Ref,
+                        cancellationToken: stoppingToken);
+                }
 
                 if (warehousesResult.Success)
                 {

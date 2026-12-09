@@ -1,3 +1,4 @@
+using System.Globalization;
 using EcommerceBackend.Application.DTOs.Finance;
 using EcommerceBackend.Application.Interfaces;
 using EcommerceBackend.Data;
@@ -9,6 +10,8 @@ namespace EcommerceBackend.Application.Services;
 
 public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService currencyRateService) : IFinanceService
 {
+    private const decimal DefaultFallbackUsdRate = 45.32m;
+    private static readonly TimeZoneInfo KyivTimeZone = ResolveKyivTimeZone();
     private static readonly OrderStatus[] ExcludedStatuses =
     [
         OrderStatus.Cancelled,
@@ -166,28 +169,14 @@ public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService 
         var rate = request.CustomExchangeRate.HasValue && request.CustomExchangeRate.Value > 0
             ? request.CustomExchangeRate.Value
             : await currencyRateService.GetUsdRateAsync(targetDate, cancellationToken);
-        if (rate <= 0m) rate = 45.32m;
-
-        decimal amountUah;
-        decimal amountUsd;
-
-        if (string.Equals(request.Currency, "USD", StringComparison.OrdinalIgnoreCase))
-        {
-            amountUsd = Math.Round(request.Amount, 2);
-            amountUah = Math.Round(amountUsd * rate, 2);
-        }
-        else
-        {
-            amountUah = Math.Round(request.Amount, 2);
-            amountUsd = Math.Round(amountUah / rate, 2);
-        }
+        var (amountUah, amountUsd, exchangeRate) = CalculateCurrencyAmounts(request.Amount, request.Currency, rate);
 
         var adSpend = new AdSpend
         {
             Id = Guid.NewGuid(),
             Amount = amountUah,
             AmountUsd = amountUsd,
-            ExchangeRate = Math.Round(rate, 4),
+            ExchangeRate = exchangeRate,
             Source = request.Source.Trim(),
             Date = targetDate,
             Note = request.Note?.Trim(),
@@ -216,6 +205,243 @@ public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService 
             RecordedByAdminId: adSpend.RecordedByAdminId,
             RecordedByAdminName: adminName,
             CreatedAt: adSpend.CreatedAt);
+    }
+
+    public async Task<AdSpendWebhookResponse> UpsertAdSpendWebhookAsync(
+        AdSpendWebhookRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var validationError = ValidateAdSpendWebhookRequest(request);
+        if (validationError is not null)
+        {
+            throw new ArgumentException(validationError, nameof(request));
+        }
+
+        var normalizedSource = request.Source!.Trim();
+        var boundsList = request.Items!
+            .Select(item => GetKyivDayUtcBounds(DateOnly.ParseExact(item.Date!.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None)))
+            .ToList();
+
+        var minStartUtc = boundsList.Min(b => b.DayStartUtc);
+        var maxEndUtc = boundsList.Max(b => b.NextDayStartUtc);
+
+        var existingAutoRecords = await dbContext.AdSpends
+            .Where(s =>
+                s.Source == normalizedSource &&
+                s.RecordedByAdminId == null &&
+                s.Date >= minStartUtc &&
+                s.Date < maxEndUtc)
+            .OrderByDescending(s => s.CreatedAt)
+            .ToListAsync(cancellationToken);
+
+        var (toAdd, toRemove, processed) = await ReconcileAdSpendWebhookItemsAsync(
+            request,
+            existingAutoRecords,
+            currencyRateService,
+            cancellationToken);
+
+        if (toRemove.Count > 0)
+        {
+            dbContext.AdSpends.RemoveRange(toRemove);
+        }
+
+        if (toAdd.Count > 0)
+        {
+            dbContext.AdSpends.AddRange(toAdd);
+        }
+
+        await dbContext.SaveChangesAsync(cancellationToken);
+        return new AdSpendWebhookResponse(Ok: true, Processed: processed);
+    }
+
+    public static string? ValidateAdSpendWebhookRequest(AdSpendWebhookRequest? request)
+    {
+        if (request is null)
+        {
+            return "Тіло запиту не може бути порожнім.";
+        }
+
+        if (string.IsNullOrWhiteSpace(request.Source))
+        {
+            return "Поле 'source' є обов'язковим.";
+        }
+
+        if (request.Source.Trim().Length > 100)
+        {
+            return "Поле 'source' не може перевищувати 100 символів.";
+        }
+
+        var currency = request.Currency?.Trim();
+        if (!string.Equals(currency, "UAH", StringComparison.OrdinalIgnoreCase) &&
+            !string.Equals(currency, "USD", StringComparison.OrdinalIgnoreCase))
+        {
+            return "Поле 'currency' повинно мати значення 'UAH' або 'USD'.";
+        }
+
+        if (request.Items is null || request.Items.Count == 0)
+        {
+            return "Список 'items' не може бути порожнім.";
+        }
+
+        for (var i = 0; i < request.Items.Count; i++)
+        {
+            var item = request.Items[i];
+            if (item is null)
+            {
+                return $"Елемент items[{i}] не може бути порожнім.";
+            }
+
+            if (string.IsNullOrWhiteSpace(item.Date) ||
+                !DateOnly.TryParseExact(item.Date.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None, out _))
+            {
+                return $"Елемент items[{i}].date повинен мати формат 'yyyy-MM-dd'.";
+            }
+
+            if (item.Amount < 0m)
+            {
+                return $"Елемент items[{i}].amount не може бути від'ємним.";
+            }
+        }
+
+        return null;
+    }
+
+    public static (decimal AmountUah, decimal AmountUsd, decimal ExchangeRate) CalculateCurrencyAmounts(
+        decimal amount,
+        string currency,
+        decimal rate)
+    {
+        if (rate <= 0m)
+        {
+            rate = DefaultFallbackUsdRate;
+        }
+
+        decimal amountUah;
+        decimal amountUsd;
+
+        if (string.Equals(currency?.Trim(), "USD", StringComparison.OrdinalIgnoreCase))
+        {
+            amountUsd = Math.Round(amount, 2);
+            amountUah = Math.Round(amountUsd * rate, 2);
+        }
+        else
+        {
+            amountUah = Math.Round(amount, 2);
+            amountUsd = Math.Round(amountUah / rate, 2);
+        }
+
+        return (amountUah, amountUsd, Math.Round(rate, 4));
+    }
+
+    public static (DateTime DayStartUtc, DateTime NextDayStartUtc) GetKyivDayUtcBounds(DateOnly date)
+    {
+        var startLocal = date.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+        var nextStartLocal = date.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
+
+        var dayStartUtc = TimeZoneInfo.ConvertTimeToUtc(startLocal, KyivTimeZone);
+        var nextDayStartUtc = TimeZoneInfo.ConvertTimeToUtc(nextStartLocal, KyivTimeZone);
+        return (dayStartUtc, nextDayStartUtc);
+    }
+
+    public static async Task<(List<AdSpend> ToAdd, List<AdSpend> ToRemove, int Processed)> ReconcileAdSpendWebhookItemsAsync(
+        AdSpendWebhookRequest request,
+        IList<AdSpend> existingRecords,
+        ICurrencyRateService currencyRateService,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        ArgumentNullException.ThrowIfNull(existingRecords);
+        ArgumentNullException.ThrowIfNull(currencyRateService);
+
+        var validationError = ValidateAdSpendWebhookRequest(request);
+        if (validationError is not null)
+        {
+            throw new ArgumentException(validationError, nameof(request));
+        }
+
+        var normalizedSource = request.Source!.Trim();
+        var normalizedCurrency = request.Currency!.Trim();
+        var toAdd = new List<AdSpend>();
+        var toRemove = new List<AdSpend>();
+        var processed = 0;
+
+        foreach (var item in request.Items!)
+        {
+            var parsedDate = DateOnly.ParseExact(item.Date!.Trim(), "yyyy-MM-dd", CultureInfo.InvariantCulture, DateTimeStyles.None);
+            var (dayStartUtc, nextDayStartUtc) = GetKyivDayUtcBounds(parsedDate);
+            var noonUtc = new DateTime(parsedDate.Year, parsedDate.Month, parsedDate.Day, 12, 0, 0, DateTimeKind.Utc);
+            var resolvedNote = string.IsNullOrWhiteSpace(item.Note)
+                ? $"Auto: {normalizedSource}"
+                : item.Note.Trim();
+
+            var existingAuto = existingRecords.FirstOrDefault(s =>
+                s.RecordedByAdminId == null &&
+                s.Source == normalizedSource &&
+                s.Date >= dayStartUtc &&
+                s.Date < nextDayStartUtc);
+
+            if (existingAuto is not null)
+            {
+                if (item.Amount == 0m)
+                {
+                    existingRecords.Remove(existingAuto);
+                    if (!toAdd.Remove(existingAuto))
+                    {
+                        toRemove.Add(existingAuto);
+                    }
+                }
+                else
+                {
+                    var rate = await currencyRateService.GetUsdRateAsync(noonUtc, cancellationToken);
+                    var (amountUah, amountUsd, exchangeRate) = CalculateCurrencyAmounts(item.Amount, normalizedCurrency, rate);
+                    existingAuto.Amount = amountUah;
+                    existingAuto.AmountUsd = amountUsd;
+                    existingAuto.ExchangeRate = exchangeRate;
+                    existingAuto.Note = resolvedNote;
+                }
+            }
+            else if (item.Amount > 0m)
+            {
+                var rate = await currencyRateService.GetUsdRateAsync(noonUtc, cancellationToken);
+                var (amountUah, amountUsd, exchangeRate) = CalculateCurrencyAmounts(item.Amount, normalizedCurrency, rate);
+
+                var created = new AdSpend
+                {
+                    Id = Guid.NewGuid(),
+                    Amount = amountUah,
+                    AmountUsd = amountUsd,
+                    ExchangeRate = exchangeRate,
+                    Source = normalizedSource,
+                    Date = noonUtc,
+                    Note = resolvedNote,
+                    RecordedByAdminId = null,
+                    CreatedAt = DateTime.UtcNow
+                };
+
+                toAdd.Add(created);
+                existingRecords.Add(created);
+            }
+
+            processed++;
+        }
+
+        return (toAdd, toRemove, processed);
+    }
+
+    private static TimeZoneInfo ResolveKyivTimeZone()
+    {
+        foreach (var id in new[] { "Europe/Kyiv", "Europe/Kiev", "FLE Standard Time" })
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById(id);
+            }
+            catch (TimeZoneNotFoundException)
+            {
+            }
+        }
+
+        return TimeZoneInfo.Utc;
     }
 
     public async Task<IReadOnlyList<AdSpendResponse>> GetAdSpendsAsync(CancellationToken cancellationToken = default)

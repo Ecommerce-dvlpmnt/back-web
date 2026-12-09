@@ -11,6 +11,10 @@ public interface IFinanceService
         Guid? adminId = null,
         CancellationToken cancellationToken = default);
 
+    Task<AdSpendWebhookResponse> UpsertAdSpendWebhookAsync(
+        AdSpendWebhookRequest request,
+        CancellationToken cancellationToken = default);
+
     Task<IReadOnlyList<AdSpendResponse>> GetAdSpendsAsync(CancellationToken cancellationToken = default);
 
     Task<bool> DeleteAdSpendAsync(Guid id, CancellationToken cancellationToken = default);
