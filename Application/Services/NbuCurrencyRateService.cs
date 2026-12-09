@@ -3,37 +3,16 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using EcommerceBackend.Application.Interfaces;
 using Microsoft.Extensions.Logging;
-using Microsoft.Extensions.Configuration;
 
 namespace EcommerceBackend.Application.Services;
 
-public sealed class NbuCurrencyRateService(
-    HttpClient httpClient,
-    ILogger<NbuCurrencyRateService> logger,
-    IConfiguration? configuration = null) : ICurrencyRateService
+public sealed class NbuCurrencyRateService(HttpClient httpClient, ILogger<NbuCurrencyRateService> logger) : ICurrencyRateService
 {
     private const decimal FallbackUsdRate = 45.32m;
-    private const decimal DefaultFixedUsdRate = 46.00m;
     private static readonly ConcurrentDictionary<string, (decimal Rate, DateTime CachedAt)> Cache = new();
-
-    /// <summary>
-    /// Внутрішній фіксований курс для фінансових розрахунків (за замовчуванням 46.00 грн/USD).
-    /// Параметр Finance:FixedUsdRate: значення &gt; 0 — фіксований курс, 0 — використовувати курс НБУ.
-    /// </summary>
-    private decimal? GetFixedRate()
-    {
-        var configured = configuration?.GetValue<decimal?>("Finance:FixedUsdRate") ?? DefaultFixedUsdRate;
-        return configured > 0m ? Math.Round(configured, 4) : null;
-    }
 
     public async Task<decimal> GetUsdRateAsync(DateTime? date = null, CancellationToken cancellationToken = default)
     {
-        var fixedRate = GetFixedRate();
-        if (fixedRate.HasValue)
-        {
-            return fixedRate.Value;
-        }
-
         var targetDate = date?.Date ?? DateTime.UtcNow.Date;
         var cacheKey = targetDate.ToString("yyyyMMdd");
 
@@ -89,7 +68,7 @@ public sealed class NbuCurrencyRateService(
             Currency: "USD",
             Rate: rate,
             Date: DateTime.UtcNow,
-            Source: GetFixedRate().HasValue ? "Внутрішній фіксований курс" : "Національний Банк України (НБУ)");
+            Source: "Національний Банк України (НБУ)");
     }
 
     private sealed class NbuExchangeItem
