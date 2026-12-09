@@ -7,3 +7,4 @@ appsettings.json
 appsettings.Development.json
 *.log
 telegram-offset.txt
+tmp_zd_photos/

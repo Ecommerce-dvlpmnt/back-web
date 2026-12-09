@@ -168,8 +168,9 @@ public sealed class OrderService(
         // Сповіщення адмінам надсилаємо одразу для всіх способів оплати:
         // повідомлення містить поточний стан оплати (наприклад, «очікує оплати»),
         // тому адміни бачать замовлення навіть якщо оплата ще не пройшла або не вдалася.
+        var productSlugs = products.ToDictionary(kvp => kvp.Key, kvp => kvp.Value.Slug);
         _ = telegramBotClient.SendAdminNewOrderNotificationAsync(
-            BuildAdminOrderNotificationDto(order, attachedPromo, attachedPartner),
+            BuildAdminOrderNotificationDto(order, attachedPromo, attachedPartner, productSlugs),
             CancellationToken.None);
 
         logger?.LogInformation(
@@ -567,7 +568,8 @@ public sealed class OrderService(
     private static AdminBotOrderNotificationDto BuildAdminOrderNotificationDto(
         Order order,
         PromoCode? promo,
-        Partner? referrer) =>
+        Partner? referrer,
+        IReadOnlyDictionary<Guid, string>? productSlugs = null) =>
         new(
             order.Id,
             order.OrderNumber,
@@ -587,14 +589,23 @@ public sealed class OrderService(
             order.ReferralRewardAmount,
             order.CreatedAt,
             order.Items
-                .Select(i => new AdminBotOrderItemDto(
-                    i.ProductNameSnapshot,
-                    i.Quantity,
-                    i.UnitPrice,
-                    i.UnitPrice * i.Quantity))
+                .Select(i =>
+                {
+                    var slug = i.Product?.Slug
+                        ?? (productSlugs is not null && productSlugs.TryGetValue(i.ProductId, out var foundSlug)
+                            ? foundSlug
+                            : null);
+                    return new AdminBotOrderItemDto(
+                        i.ProductNameSnapshot,
+                        i.Quantity,
+                        i.UnitPrice,
+                        i.UnitPrice * i.Quantity,
+                        slug);
+                })
                 .ToArray(),
             order.PaymentStatus,
-            order.TotalProfit);
+            order.TotalProfit,
+            order.CustomerComment);
 
     public async Task<OrderPaymentConfirmationResponse> ProcessPaymentWebhookAsync(
         PaymentWebhookRequest request,

@@ -95,6 +95,7 @@ public sealed class TelegramBotClientTests
         Assert.Equal(777, doc.RootElement.GetProperty("chat_id").GetInt64());
         Assert.Equal("Hello", doc.RootElement.GetProperty("text").GetString());
         Assert.Equal("HTML", doc.RootElement.GetProperty("parse_mode").GetString());
+        Assert.True(doc.RootElement.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
     }
 
     [Fact]
@@ -318,6 +319,69 @@ public sealed class TelegramBotClientTests
 
         Assert.Contains("Нове оплачене замовлення #29", formatted);
         Assert.Contains("Оплачено онлайн (Monobank)", formatted);
+        Assert.DoesNotContain("💬 Коментар:", formatted);
+    }
+
+    [Fact]
+    public async Task SendAdminNewOrderNotificationAsync_FormatsProductLinksCustomerCommentAndDisablesLinkPreview()
+    {
+        var handler = new RecordingHttpMessageHandler(
+            new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent("{\"ok\":true}", Encoding.UTF8, "application/json")
+            });
+        var client = CreateClient(
+            handler,
+            new Dictionary<string, string?>
+            {
+                ["Telegram:BaseUrl"] = "https://api.telegram.org",
+                ["Telegram:BotToken"] = "123456:ABC-TestToken",
+                ["Telegram:OrderNotificationChatId"] = "555001",
+                ["Referral:PublicSiteUrl"] = "https://www.jingledecor.com.ua/"
+            });
+
+        var dto = new AdminBotOrderNotificationDto(
+            Guid.NewGuid(),
+            108,
+            "pub_108",
+            "Оксана Коваль",
+            "+380671112233",
+            "Львів",
+            "Відділення №5",
+            PaymentMethod.CashOnDelivery,
+            OrderStatus.New,
+            4189m,
+            0m,
+            null,
+            null,
+            null,
+            null,
+            0m,
+            DateTime.UtcNow,
+            [
+                new AdminBotOrderItemDto("Ялинка Роял <зелена> 1.8 м", 1, 4189m, 4189m, "shtuchna-lyta-yalynka-royal-zelena-1-8-m"),
+                new AdminBotOrderItemDto("Підставка без посилання", 1, 0m, 0m, null)
+            ],
+            PaymentStatus.Pending,
+            CustomerComment: "Зателефонуйте перед доставкою & перевірте <коробку>");
+
+        var sent = await client.SendAdminNewOrderNotificationAsync(dto);
+
+        Assert.True(sent);
+        Assert.NotNull(handler.LastRequestBody);
+        using var doc = JsonDocument.Parse(handler.LastRequestBody!);
+        Assert.True(doc.RootElement.GetProperty("link_preview_options").GetProperty("is_disabled").GetBoolean());
+
+        var text = doc.RootElement.GetProperty("text").GetString()!;
+        Assert.Contains("💳 Оплата:", text);
+        Assert.Contains("💬 Коментар: <i>Зателефонуйте перед доставкою &amp; перевірте &lt;коробку&gt;</i>", text);
+        Assert.True(
+            text.IndexOf("💳 Оплата:", StringComparison.Ordinal) <
+            text.IndexOf("💬 Коментар:", StringComparison.Ordinal));
+        Assert.Contains(
+            "<a href=\"https://www.jingledecor.com.ua/product/shtuchna-lyta-yalynka-royal-zelena-1-8-m\">Ялинка Роял &lt;зелена&gt; 1.8 м</a> × 1 шт.",
+            text);
+        Assert.Contains("• Підставка без посилання × 1 шт.", text);
     }
 
     [Fact]

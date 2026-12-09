@@ -219,7 +219,8 @@ public sealed record AdminBotOrderItemDto(
     string ProductName,
     int Quantity,
     decimal UnitPrice,
-    decimal LineTotal);
+    decimal LineTotal,
+    string? ProductSlug = null);
 
 public sealed record AdminBotOrderNotificationDto(
     Guid OrderId,
@@ -241,7 +242,8 @@ public sealed record AdminBotOrderNotificationDto(
     DateTime CreatedAt,
     IReadOnlyList<AdminBotOrderItemDto> Items,
     PaymentStatus PaymentStatus = PaymentStatus.Pending,
-    decimal TotalProfit = 0m);
+    decimal TotalProfit = 0m,
+    string? CustomerComment = null);
 
 public sealed record AdminBotOrdersPageDto(
     string Filter,

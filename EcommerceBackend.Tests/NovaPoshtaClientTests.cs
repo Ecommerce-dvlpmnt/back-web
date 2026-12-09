@@ -123,13 +123,44 @@ public sealed class NovaPoshtaClientTests
         Assert.Equal(1, apiCallCount);
     }
 
+    [Fact]
+    public async Task GetWarehousesAsync_AutomaticallyRetries_WhenNovaPoshtaReturnsToManyRequests()
+    {
+        var apiCallCount = 0;
+        var cityRef = $"kharkiv-test-{Guid.NewGuid():N}";
+
+        var handler = new DelegateHandler((_, _) =>
+        {
+            var attempt = Interlocked.Increment(ref apiCallCount);
+            var json = attempt == 1
+                ? """{"success":false,"data":[],"errors":["To many requests"]}"""
+                : """{"success":true,"data":[{"Ref":"kh1","Description":"Відділення №1"}],"errors":[]}""";
+
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, Encoding.UTF8, "application/json")
+            });
+        });
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var client = CreateClient(handler, memoryCache);
+
+        var result = await client.GetWarehousesAsync(cityRef);
+
+        Assert.True(result.Success);
+        Assert.Single(result.Data);
+        Assert.Equal("kh1", result.Data[0].Ref);
+        Assert.Equal(2, apiCallCount);
+    }
+
     private static NovaPoshtaClient CreateClient(HttpMessageHandler handler, IMemoryCache cache)
     {
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
             {
                 ["NovaPoshta:ApiKey"] = "test-api-key",
-                ["NovaPoshta:BaseUrl"] = "https://api.novaposhta.ua/v2.0/json/"
+                ["NovaPoshta:BaseUrl"] = "https://api.novaposhta.ua/v2.0/json/",
+                ["NovaPoshta:RateLimitRetryDelayMs"] = "10"
             })
             .Build();
 

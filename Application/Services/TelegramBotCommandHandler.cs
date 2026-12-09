@@ -749,7 +749,8 @@ public sealed class TelegramBotCommandHandler(
         }
 
         var builder = new StringBuilder();
-        builder.AppendLine(TelegramBotClient.FormatAdminOrderMessage(order, isNewOrderNotification: false));
+        var configuredSiteUrl = configuration["Referral:PublicSiteUrl"] ?? configuration["REFERRAL_PUBLIC_SITE_URL"];
+        builder.AppendLine(TelegramBotClient.FormatAdminOrderMessage(order, isNewOrderNotification: false, publicSiteUrl: configuredSiteUrl));
         builder.AppendLine();
         builder.Append($"📌 Статус: <b>{FormatOrderStatus(order.OrderStatus)}</b> • {order.CreatedAt.ToLocalTime():dd.MM.yyyy HH:mm}");
 

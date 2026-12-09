@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Globalization;
+using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json.Serialization;
 using EcommerceBackend.Application.DTOs.NovaPoshta;
@@ -234,66 +235,106 @@ public sealed class NovaPoshtaClient(
         CancellationToken cancellationToken,
         bool swallowCancellationAsError = false)
     {
-        try
+        const int maxRateLimitRetries = 2;
+        var baseDelayMs = Math.Clamp(configuration.GetValue("NovaPoshta:RateLimitRetryDelayMs", 1200), 10, 10000);
+
+        for (var attempt = 0; ; attempt++)
         {
-            using var response = await httpClient.PostAsJsonAsync(
-                BaseUrl,
-                request,
-                cancellationToken);
-
-            if (!response.IsSuccessStatusCode)
+            try
             {
-                logger.LogWarning(
-                    "Нова Пошта повернула HTTP {StatusCode} для {Method}.",
-                    (int)response.StatusCode,
-                    request.CalledMethod);
+                using var response = await httpClient.PostAsJsonAsync(
+                    BaseUrl,
+                    request,
+                    cancellationToken);
 
+                if (response.StatusCode == HttpStatusCode.TooManyRequests && attempt < maxRateLimitRetries)
+                {
+                    var delay = TimeSpan.FromMilliseconds(baseDelayMs * (attempt + 1));
+                    logger.LogDebug(
+                        "Нова Пошта повернула HTTP 429 для {Method}. Повторна спроба {Attempt}/{Max} через {DelayMs} мс.",
+                        request.CalledMethod,
+                        attempt + 1,
+                        maxRateLimitRetries,
+                        (int)delay.TotalMilliseconds);
+                    await Task.Delay(delay, cancellationToken);
+                    continue;
+                }
+
+                if (!response.IsSuccessStatusCode)
+                {
+                    logger.LogWarning(
+                        "Нова Пошта повернула HTTP {StatusCode} для {Method}.",
+                        (int)response.StatusCode,
+                        request.CalledMethod);
+
+                    return new NovaPoshtaResult<T>
+                    {
+                        Success = false,
+                        Errors = ["Сервіс Нової Пошти тимчасово недоступний. Спробуйте пізніше."]
+                    };
+                }
+
+                var result = await response.Content.ReadFromJsonAsync<NovaPoshtaResult<T>>(cancellationToken);
+                if (result is null)
+                {
+                    logger.LogWarning(
+                        "Нова Пошта повернула порожню відповідь для методу {Method}.",
+                        request.CalledMethod);
+
+                    return new NovaPoshtaResult<T>
+                    {
+                        Success = false,
+                        Errors = ["Порожня відповідь Нової Пошти."]
+                    };
+                }
+
+                if (!result.Success)
+                {
+                    if (attempt < maxRateLimitRetries && IsRateLimitedError(result.Errors))
+                    {
+                        var delay = TimeSpan.FromMilliseconds(baseDelayMs * (attempt + 1));
+                        logger.LogDebug(
+                            "Нова Пошта обмежила частоту запитів для {Method} ({Errors}). Повторна спроба {Attempt}/{Max} через {DelayMs} мс.",
+                            request.CalledMethod,
+                            string.Join("; ", result.Errors),
+                            attempt + 1,
+                            maxRateLimitRetries,
+                            (int)delay.TotalMilliseconds);
+                        await Task.Delay(delay, cancellationToken);
+                        continue;
+                    }
+
+                    logger.LogWarning(
+                        "Нова Пошта повернула помилку для методу {Method}: {Errors}.",
+                        request.CalledMethod,
+                        string.Join("; ", result.Errors));
+                }
+
+                return result;
+            }
+            catch (OperationCanceledException ex) when (!swallowCancellationAsError && cancellationToken.IsCancellationRequested)
+            {
+                _ = ex;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(ex, "Помилка зв'язку з API Нової Пошти для {Method}.", request.CalledMethod);
                 return new NovaPoshtaResult<T>
                 {
                     Success = false,
-                    Errors = ["Сервіс Нової Пошти тимчасово недоступний. Спробуйте пізніше."]
+                    Errors = ["Не вдалося отримати дані від Нової Пошти. Спробуйте пізніше."]
                 };
             }
-
-            var result = await response.Content.ReadFromJsonAsync<NovaPoshtaResult<T>>(cancellationToken);
-            if (result is null)
-            {
-                logger.LogWarning(
-                    "Нова Пошта повернула порожню відповідь для методу {Method}.",
-                    request.CalledMethod);
-
-                return new NovaPoshtaResult<T>
-                {
-                    Success = false,
-                    Errors = ["Порожня відповідь Нової Пошти."]
-                };
-            }
-
-            if (!result.Success)
-            {
-                logger.LogWarning(
-                    "Нова Пошта повернула помилку для методу {Method}: {Errors}.",
-                    request.CalledMethod,
-                    string.Join("; ", result.Errors));
-            }
-
-            return result;
-        }
-        catch (OperationCanceledException ex) when (!swallowCancellationAsError && cancellationToken.IsCancellationRequested)
-        {
-            _ = ex;
-            throw;
-        }
-        catch (Exception ex)
-        {
-            logger.LogWarning(ex, "Помилка зв'язку з API Нової Пошти для {Method}.", request.CalledMethod);
-            return new NovaPoshtaResult<T>
-            {
-                Success = false,
-                Errors = ["Не вдалося отримати дані від Нової Пошти. Спробуйте пізніше."]
-            };
         }
     }
+
+    private static bool IsRateLimitedError(IReadOnlyCollection<string>? errors) =>
+        errors is { Count: > 0 } &&
+        errors.Any(e =>
+            !string.IsNullOrWhiteSpace(e) &&
+            (e.Contains("many requests", StringComparison.OrdinalIgnoreCase) ||
+             e.Contains("rate limit", StringComparison.OrdinalIgnoreCase)));
 
     private sealed record NovaPoshtaRequest<TProperties>(
         [property: JsonPropertyName("apiKey")] string ApiKey,
