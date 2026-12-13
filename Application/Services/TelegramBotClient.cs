@@ -422,6 +422,9 @@ public sealed class TelegramBotClient(
             [
                 new TelegramInlineKeyboardButton("✅ Підтвердити", $"ord_confirm:{orderNumber}"),
                 new TelegramInlineKeyboardButton("❌ Скасувати", $"ord_reject:{orderNumber}")
+            ],
+            [
+                new TelegramInlineKeyboardButton("🚚 Створити ТТН (Нова Пошта)", $"ttn_init:{orderNumber}:all:0")
             ]
         ]);
     }
