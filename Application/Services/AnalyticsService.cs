@@ -309,7 +309,8 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
     private static string GetPaymentMethodLabel(PaymentMethod method) => method switch
     {
         PaymentMethod.CashOnDelivery => "Накладений платіж",
-        PaymentMethod.Online => "Оплата онлайн / IBAN",
+        PaymentMethod.Online => "Оплата карткою (Monobank)",
+        PaymentMethod.Iban => "Безготівковий переказ (IBAN)",
         _ => method.ToString()
     };
 }

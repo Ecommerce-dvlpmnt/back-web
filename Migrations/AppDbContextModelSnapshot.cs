@@ -22,7 +22,7 @@ namespace EcommerceBackend.Migrations
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "order_status", new[] { "Cancelled", "Confirmed", "Delivered", "New", "Packed", "Refused", "Returned", "Shipped" });
-            NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "payment_method", new[] { "CashOnDelivery", "Online" });
+            NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "payment_method", new[] { "CashOnDelivery", "Iban", "Online" });
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "payment_status", new[] { "Failed", "Paid", "Pending", "Refunded" });
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "review_status", new[] { "Approved", "Pending", "Rejected" });
             NpgsqlModelBuilderExtensions.HasPostgresEnum(modelBuilder, "review_status", "review_status", new[] { "pending", "approved", "rejected" });

@@ -292,6 +292,18 @@ public sealed class TelegramBotClientTests
     }
 
     [Fact]
+    public void FormatOrderPaymentStatus_FormatsIbanWithoutMonobank()
+    {
+        var pending = TelegramBotClient.FormatOrderPaymentStatus(PaymentMethod.Iban, PaymentStatus.Pending);
+        var paid = TelegramBotClient.FormatOrderPaymentStatus(PaymentMethod.Iban, PaymentStatus.Paid);
+
+        Assert.Contains("IBAN", pending);
+        Assert.DoesNotContain("Monobank", pending);
+        Assert.Contains("очікує надходження", pending);
+        Assert.Contains("Оплачено (IBAN)", paid);
+    }
+
+    [Fact]
     public void FormatAdminOrderMessage_IncludesPaidOnlineHeaderAndPaymentStatus()
     {
         var dto = new AdminBotOrderNotificationDto(

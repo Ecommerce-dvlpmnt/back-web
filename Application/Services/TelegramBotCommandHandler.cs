@@ -1626,6 +1626,10 @@ public sealed class TelegramBotCommandHandler(
     private static string FormatPaymentStatusBadge(PaymentMethod method, PaymentStatus paymentStatus) =>
         (method, paymentStatus) switch
         {
+            (PaymentMethod.Iban, PaymentStatus.Paid) => "🏦✅",
+            (PaymentMethod.Iban, PaymentStatus.Pending) => "🏦⏳",
+            (PaymentMethod.Iban, PaymentStatus.Failed) => "🏦❌",
+            (PaymentMethod.Iban, PaymentStatus.Refunded) => "🏦↩️",
             (_, PaymentStatus.Paid) => "💳✅",
             (PaymentMethod.Online, PaymentStatus.Failed) => "💳❌",
             (_, PaymentStatus.Refunded) => "💳↩️",
