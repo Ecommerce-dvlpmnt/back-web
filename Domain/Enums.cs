@@ -23,7 +23,8 @@ public enum PaymentStatus
 public enum PaymentMethod
 {
     CashOnDelivery,
-    Online
+    Online,
+    Iban
 }
 
 public enum ShipmentStatus

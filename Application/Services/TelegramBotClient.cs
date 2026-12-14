@@ -597,6 +597,10 @@ public sealed class TelegramBotClient(
             (PaymentMethod.Online, PaymentStatus.Refunded) => "<b>↩️ Онлайн (Monobank) — повернення коштів</b>",
             (PaymentMethod.CashOnDelivery, PaymentStatus.Paid) => "<b>✅ Оплачено (накладений платіж)</b>",
             (PaymentMethod.CashOnDelivery, PaymentStatus.Refunded) => "<b>↩️ Повернення коштів</b>",
+            (PaymentMethod.Iban, PaymentStatus.Paid) => "<b>✅ Оплачено (IBAN)</b>",
+            (PaymentMethod.Iban, PaymentStatus.Pending) => "<b>⏳ IBAN — очікує надходження коштів</b>",
+            (PaymentMethod.Iban, PaymentStatus.Failed) => "<b>❌ IBAN — помилка оплати</b>",
+            (PaymentMethod.Iban, PaymentStatus.Refunded) => "<b>↩️ IBAN — повернення коштів</b>",
             _ => "<b>💵 Накладений платіж (при отриманні)</b>"
         };
 
