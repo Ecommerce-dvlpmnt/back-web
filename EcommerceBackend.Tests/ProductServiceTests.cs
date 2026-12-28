@@ -287,6 +287,43 @@ public sealed class ProductServiceTests
         }));
     }
 
+    [Fact]
+    public async Task UpdatePricesAsync_UpdatesPriceAndDropPrice_ValidatesMargin_AndLogsAudit()
+    {
+        var repo = new FakeProductRepository();
+        var audit = new FakeAuditLogService();
+        var product = new Product
+        {
+            Id = Guid.NewGuid(),
+            Sku = "JD-0634",
+            Name = "Смерека 1.8 м",
+            Slug = "smereka-1-8",
+            Price = 2929m,
+            DropPrice = 2415m,
+            OldPrice = 3499m,
+            Stock = 10,
+            IsActive = true
+        };
+        repo.Products[product.Id] = product;
+
+        var service = new ProductService(repo, new FakeImageStorageService(), audit);
+
+        // Відхиляє DropPrice > Price
+        await Assert.ThrowsAsync<ArgumentException>(() => service.UpdatePricesAsync(
+            product.Id,
+            new UpdateProductPricesDto { Price = 2300m }));
+
+        var updated = await service.UpdatePricesAsync(
+            product.Id,
+            new UpdateProductPricesDto { Price = 3199m, DropPrice = 2415m, ClearOldPrice = true });
+
+        Assert.NotNull(updated);
+        Assert.Equal(3199m, updated!.Price);
+        Assert.Equal(2415m, updated.DropPrice);
+        Assert.Null(updated.OldPrice);
+        Assert.Contains(audit.Logs, l => l.Action == AuditLogActions.ProductUpdated);
+    }
+
     private sealed class FakeProductRepository : IProductRepository
     {
         public Dictionary<Guid, Product> Products { get; } = new();

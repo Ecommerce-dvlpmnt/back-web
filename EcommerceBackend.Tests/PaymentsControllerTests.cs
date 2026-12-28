@@ -279,6 +279,9 @@ public sealed class PaymentsControllerTests
         public Task<AdminOrderDetailResponse?> GetAdminOrderDetailAsync(Guid id, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
 
+        public Task<AdminOrderDetailResponse?> GetAdminOrderDetailByNumberAsync(int orderNumber, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
         public Task<OrderResponse?> GetByPublicIdAsync(string publicId, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
 
@@ -295,6 +298,15 @@ public sealed class PaymentsControllerTests
             throw new NotImplementedException();
 
         public Task<OrderPaymentConfirmationResponse> ConfirmPaymentAsync(Guid id, ConfirmOrderPaymentRequest? request = null, Guid? adminId = null, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<AdminOrderDetailResponse> PatchOrderAsync(Guid id, PatchOrderRequest request, Guid? adminId = null, string? actorLabel = null, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<AdminOrderDetailResponse> PatchOrderByNumberAsync(int orderNumber, PatchOrderRequest request, Guid? adminId = null, string? actorLabel = null, CancellationToken cancellationToken = default) =>
+            throw new NotImplementedException();
+
+        public Task<OrderResponse> UpdateStatusByNumberAsync(int orderNumber, UpdateOrderStatusRequest request, Guid? adminId = null, CancellationToken cancellationToken = default) =>
             throw new NotImplementedException();
 
         public Task<OrderPaymentConfirmationResponse> ProcessPaymentWebhookAsync(PaymentWebhookRequest request, CancellationToken cancellationToken = default)

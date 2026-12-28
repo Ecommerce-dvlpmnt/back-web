@@ -18,6 +18,7 @@ using Microsoft.AspNetCore.HttpOverrides;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 using Microsoft.IdentityModel.Tokens;
 using Microsoft.OpenApi;
 using Npgsql;
@@ -27,7 +28,11 @@ using Swashbuckle.AspNetCore.SwaggerGen;
 
 static RateLimitPartition<string> CreateFixedWindowPartition(HttpContext context, int permitLimit)
 {
-    var partitionKey = context.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+    var cfIpHeader = context.Request.Headers["CF-Connecting-IP"].FirstOrDefault();
+    var partitionKey = !string.IsNullOrWhiteSpace(cfIpHeader) && System.Net.IPAddress.TryParse(cfIpHeader.Trim(), out var cfIp)
+        ? cfIp.ToString()
+        : (context.Connection.RemoteIpAddress?.ToString() ?? "unknown");
+
     return RateLimitPartition.GetFixedWindowLimiter(partitionKey, _ => new FixedWindowRateLimiterOptions
     {
         PermitLimit = permitLimit,
@@ -63,20 +68,27 @@ var allowedOrigins = (rawEnvOrigins != null
     .Distinct()
     .ToArray();
 
-builder.Host.UseSerilog((context, services, configuration) => configuration
-    .MinimumLevel.Is(context.HostingEnvironment.IsDevelopment()
-        ? LogEventLevel.Debug
-        : LogEventLevel.Information)
-    .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
-    .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
-    .MinimumLevel.Override("System.Net.Http.HttpClient", LogEventLevel.Warning)
-    .Enrich.FromLogContext()
-    .Enrich.With<SensitiveDataMaskingEnricher>()
-    .WriteTo.Console()
-    .WriteTo.File(
-        path: "logs/app-.log",
-        rollingInterval: RollingInterval.Day,
-        retainedFileCountLimit: 14));
+builder.Host.UseSerilog((context, services, configuration) =>
+{
+    configuration
+        .MinimumLevel.Is(context.HostingEnvironment.IsDevelopment()
+            ? LogEventLevel.Debug
+            : LogEventLevel.Information)
+        .MinimumLevel.Override("Microsoft.AspNetCore", LogEventLevel.Warning)
+        .MinimumLevel.Override("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Warning)
+        .MinimumLevel.Override("System.Net.Http.HttpClient", LogEventLevel.Warning)
+        .Enrich.FromLogContext()
+        .Enrich.With<SensitiveDataMaskingEnricher>()
+        .WriteTo.Console();
+
+    if (context.HostingEnvironment.IsDevelopment())
+    {
+        configuration.WriteTo.File(
+            path: "logs/app-.log",
+            rollingInterval: RollingInterval.Day,
+            retainedFileCountLimit: 14);
+    }
+});
 
 var connectionString = DatabaseConnectionHelper.ResolveConnectionString(builder.Configuration);
 
@@ -121,6 +133,7 @@ builder.Services.AddRateLimiter(options =>
 
     options.AddPolicy("auth-limit", context => CreateFixedWindowPartition(context, permitLimit: 5));
     options.AddPolicy("order-limit", context => CreateFixedWindowPartition(context, permitLimit: 10));
+    options.AddPolicy("public-read-limit", context => CreateFixedWindowPartition(context, permitLimit: 60));
 
     options.OnRejected = async (context, cancellationToken) =>
     {
@@ -142,23 +155,19 @@ builder.Services.AddRateLimiter(options =>
 });
 
 // JWT Authentication
-var jwtSecret = builder.Configuration["Jwt:Secret"]
-    ?? builder.Configuration["JWT_SECRET"];
+var jwtSecret = JwtTokenService.ResolveSecret(builder.Configuration, builder.Environment.IsDevelopment());
 
 if (string.IsNullOrWhiteSpace(jwtSecret) || jwtSecret.Length < 32)
 {
-    if (builder.Environment.IsDevelopment())
-    {
-        jwtSecret = "DevelopmentOnlyInsecureKeyMustBeReplacedInProductionMin32Chars!";
-        Log.Warning("SECURITY WARNING: Using development fallback JWT key. Set 'Jwt:Secret' or 'Jwt__Secret' / 'JWT_SECRET' before deploying to production.");
-    }
-    else
-    {
-        throw new InvalidOperationException(
-            "CRITICAL SECURITY FAILURE: 'Jwt:Secret' is not configured or is shorter than 32 characters. " +
-            "Set the 'Jwt:Secret' configuration or the 'Jwt__Secret' / 'JWT_SECRET' environment variable.");
-    }
+    throw new InvalidOperationException(
+        "CRITICAL SECURITY FAILURE: 'Jwt:Secret' is not configured or is shorter than 32 characters. " +
+        "Set the 'Jwt:Secret' configuration or the 'Jwt__Secret' / 'JWT_SECRET' environment variable.");
 }
+else if (builder.Environment.IsDevelopment() && jwtSecret == JwtTokenService.DevFallbackSecret)
+{
+    Log.Warning("SECURITY WARNING: Using development fallback JWT key. Set 'Jwt:Secret' or 'Jwt__Secret' / 'JWT_SECRET' before deploying to production.");
+}
+
 var jwtIssuer = builder.Configuration["Jwt:Issuer"] ?? "EcommerceBackend";
 var jwtAudience = builder.Configuration["Jwt:Audience"] ?? "EcommerceAdmin";
 
@@ -180,9 +189,57 @@ builder.Services.AddAuthentication(options =>
         IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(jwtSecret)),
         ClockSkew = TimeSpan.Zero
     };
+
+    options.Events = new JwtBearerEvents
+    {
+        OnTokenValidated = async context =>
+        {
+            var idClaim = context.Principal?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value;
+            if (string.IsNullOrWhiteSpace(idClaim) || !Guid.TryParse(idClaim, out var adminId))
+            {
+                context.Fail("Некоректний ідентифікатор адміністратора у токені.");
+                return;
+            }
+
+            var cache = context.HttpContext.RequestServices.GetRequiredService<Microsoft.Extensions.Caching.Memory.IMemoryCache>();
+            var cacheKey = $"{AdminAuthService.AuthStateCachePrefix}{adminId:N}";
+
+            if (!cache.TryGetValue(cacheKey, out (bool Exists, bool IsActive, string PwdVersion) state))
+            {
+                var db = context.HttpContext.RequestServices.GetRequiredService<AppDbContext>();
+                var admin = await db.Admins
+                    .AsNoTracking()
+                    .Where(a => a.Id == adminId)
+                    .Select(a => new { a.IsActive, a.PasswordHash })
+                    .FirstOrDefaultAsync(context.HttpContext.RequestAborted);
+
+                state = admin is null
+                    ? (false, false, string.Empty)
+                    : (true, admin.IsActive, JwtTokenService.ComputePasswordVersion(admin.PasswordHash));
+
+                cache.Set(cacheKey, state, TimeSpan.FromSeconds(30));
+            }
+
+            if (!state.Exists || !state.IsActive)
+            {
+                context.Fail("Обліковий запис адміністратора деактивовано або видалено.");
+                return;
+            }
+
+            var tokenPwdVer = context.Principal?.FindFirst(JwtTokenService.PasswordVersionClaim)?.Value;
+            if (!string.IsNullOrEmpty(tokenPwdVer) && !string.Equals(tokenPwdVer, state.PwdVersion, StringComparison.Ordinal))
+            {
+                context.Fail("Пароль адміністратора було змінено. Увійдіть повторно.");
+            }
+        }
+    };
 });
 
 builder.Services.AddAuthorization();
+builder.Services.AddResponseCompression(options =>
+{
+    options.EnableForHttps = true;
+});
 
 builder.Services.AddControllers()
     .AddJsonOptions(options =>
@@ -223,6 +280,10 @@ builder.Services.AddHttpClient<IMonobankService, MonobankService>(client =>
 builder.Services.AddHttpClient(MonobankIconService.HttpClientName, client =>
 {
     client.Timeout = TimeSpan.FromSeconds(8);
+}).ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler
+{
+    AllowAutoRedirect = false,
+    PooledConnectionLifetime = TimeSpan.FromMinutes(10)
 });
 builder.Services.AddScoped<IMonobankIconService, MonobankIconService>();
 builder.Services.AddHttpClient(TelegramBotClient.HttpClientName, client =>
@@ -314,7 +375,9 @@ builder.Services.Configure<ApiBehaviorOptions>(options =>
 
 var app = builder.Build();
 
+app.UseForwardedHeaders();
 app.UseMiddleware<GlobalExceptionHandlingMiddleware>();
+app.UseResponseCompression();
 app.UseSerilogRequestLogging(options =>
 {
     options.MessageTemplate = "HTTP {RequestMethod} {RequestPath} responded {StatusCode} in {Elapsed:0.0000} ms";
@@ -360,8 +423,6 @@ if (swaggerEnabled)
         c.SwaggerEndpoint("/swagger/v1/swagger.json", "EcommerceBackend v1");
     });
 }
-
-app.UseForwardedHeaders();
 
 if (!app.Environment.IsDevelopment())
 {

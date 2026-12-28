@@ -38,7 +38,8 @@ public sealed class ProductService(
         query.OnlyActive = true;
         query.SupplierId = null;
 
-        var cacheKey = memoryCache != null ? BuildPublicAllCacheKey(query) : null;
+        var shouldCache = memoryCache != null && string.IsNullOrWhiteSpace(query.Search);
+        var cacheKey = shouldCache ? BuildPublicAllCacheKey(query) : null;
         if (cacheKey != null && memoryCache!.TryGetValue(cacheKey, out PagedResult<PublicProductDto>? cached) && cached != null)
         {
             return cached;
@@ -100,6 +101,95 @@ public sealed class ProductService(
     {
         var product = await productRepository.GetBySlugAsync(slug, cancellationToken);
         return product is null ? null : MapToDto(product);
+    }
+
+    public async Task<ProductDto?> GetBySkuAsync(string sku, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sku))
+        {
+            return null;
+        }
+
+        var product = await productRepository.GetBySkuAsync(sku, cancellationToken);
+        return product is null ? null : MapToDto(product);
+    }
+
+    public async Task<ProductDto?> UpdatePricesAsync(
+        Guid id,
+        UpdateProductPricesDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var product = await productRepository.GetByIdAsync(id, cancellationToken);
+        if (product is null)
+        {
+            return null;
+        }
+
+        var nextPrice = request.Price ?? product.Price;
+        var nextDropPrice = request.DropPrice ?? product.DropPrice;
+        var nextOldPrice = request.ClearOldPrice
+            ? null
+            : (request.OldPrice ?? product.OldPrice);
+
+        if (nextPrice <= 0m)
+        {
+            throw new ArgumentException("Ціна продажу (Price) повинна бути більшою за 0.", nameof(request));
+        }
+
+        if (nextDropPrice < 0m)
+        {
+            throw new ArgumentException("Закупівельна ціна (DropPrice) не може бути від'ємною.", nameof(request));
+        }
+
+        if (nextDropPrice > nextPrice)
+        {
+            throw new ArgumentException("Закупівельна ціна (DropPrice) не може перевищувати роздрібну ціну продажу (Price).", nameof(request));
+        }
+
+        if (nextOldPrice.HasValue && nextOldPrice.Value <= 0m)
+        {
+            throw new ArgumentException("Стара ціна (OldPrice) повинна бути більшою за 0.", nameof(request));
+        }
+
+        var oldPrice = product.Price;
+        var oldDropPrice = product.DropPrice;
+        var oldStrikePrice = product.OldPrice;
+
+        product.Price = nextPrice;
+        product.DropPrice = nextDropPrice;
+        product.OldPrice = nextOldPrice;
+
+        if (oldPrice != nextPrice || oldDropPrice != nextDropPrice || oldStrikePrice != nextOldPrice)
+        {
+            var changedFields = new List<string>(3);
+            if (oldPrice != nextPrice) changedFields.Add("price");
+            if (oldDropPrice != nextDropPrice) changedFields.Add("dropPrice");
+            if (oldStrikePrice != nextOldPrice) changedFields.Add("oldPrice");
+
+            await auditLogService.LogAsync(
+                AuditLogActions.ProductUpdated,
+                AuditLogEntityTypes.Product,
+                product.Id.ToString(),
+                new
+                {
+                    sku = product.Sku,
+                    name = product.Name,
+                    before = new { price = oldPrice, dropPrice = oldDropPrice, oldPrice = oldStrikePrice },
+                    after = new { price = nextPrice, dropPrice = nextDropPrice, oldPrice = nextOldPrice },
+                    changedFields = changedFields.ToArray()
+                },
+                cancellationToken);
+        }
+
+        var updated = await productRepository.UpdateAsync(product, cancellationToken);
+        if (updated != null)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+
+        return updated is null ? null : MapToDto(updated);
     }
 
     public async Task<PublicProductDto?> GetPublicBySlugAsync(string slug, CancellationToken cancellationToken = default)
@@ -364,21 +454,26 @@ public sealed class ProductService(
         int stock,
         CancellationToken cancellationToken = default)
     {
-        var product = await productRepository.GetByIdAsync(id, cancellationToken);
-        if (product is null)
+        if (stock < 0)
+        {
+            throw new ArgumentException("Залишок на складі не може бути від'ємним.", nameof(stock));
+        }
+
+        var snapshot = await productRepository.GetStockSnapshotAsync(id, cancellationToken);
+        if (snapshot is null)
             return false;
 
-        if (product.Stock != stock)
+        if (snapshot.Stock != stock)
         {
             await auditLogService.LogAsync(
                 AuditLogActions.ProductStockUpdated,
                 AuditLogEntityTypes.Product,
-                product.Id.ToString(),
+                snapshot.Id.ToString(),
                 new
                 {
-                    sku = product.Sku,
-                    name = product.Name,
-                    before = new { stock = product.Stock },
+                    sku = snapshot.Sku,
+                    name = snapshot.Name,
+                    before = new { stock = snapshot.Stock },
                     after = new { stock },
                     changedFields = new[] { "stock" }
                 },

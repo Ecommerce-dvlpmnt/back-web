@@ -1,6 +1,7 @@
 using EcommerceBackend.Application.DTOs.Referrals;
 using EcommerceBackend.Application.Interfaces;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace EcommerceBackend.Controllers;
 
@@ -10,6 +11,7 @@ namespace EcommerceBackend.Controllers;
 public sealed class ReferralsController(IReferralService referralService) : ControllerBase
 {
     [HttpGet("validate/{referralCode}")]
+    [EnableRateLimiting("public-read-limit")]
     [ProducesResponseType(typeof(ReferralCodeValidationResponse), StatusCodes.Status200OK)]
     public async Task<ActionResult<ReferralCodeValidationResponse>> ValidateCode(
         string referralCode,

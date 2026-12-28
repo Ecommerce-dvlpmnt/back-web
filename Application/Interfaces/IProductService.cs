@@ -10,6 +10,8 @@ public interface IProductService
     Task<ProductDto?> GetByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<PublicProductDto?> GetPublicByIdAsync(Guid id, CancellationToken cancellationToken = default);
     Task<ProductDto?> GetBySlugAsync(string slug, CancellationToken cancellationToken = default);
+    Task<ProductDto?> GetBySkuAsync(string sku, CancellationToken cancellationToken = default) => Task.FromResult<ProductDto?>(null);
+    Task<ProductDto?> UpdatePricesAsync(Guid id, UpdateProductPricesDto request, CancellationToken cancellationToken = default) => Task.FromResult<ProductDto?>(null);
     Task<PublicProductDto?> GetPublicBySlugAsync(string slug, CancellationToken cancellationToken = default);
     Task<ProductDto> CreateAsync(CreateProductDto product, CancellationToken cancellationToken = default);
     Task<ProductDto?> UpdateAsync(Guid id, UpdateProductDto product, CancellationToken cancellationToken = default);

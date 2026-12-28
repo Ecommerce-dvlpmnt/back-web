@@ -17,8 +17,35 @@ public sealed class TelegramBotClient(
 {
     public const string HttpClientName = "TelegramBot";
     public const string DefaultPublicSiteUrl = "https://www.jingledecor.com.ua";
+    private const int MaxSendAttempts = 2;
+    private static readonly TimeSpan TransientRetryDelay = TimeSpan.FromMilliseconds(350);
     private static readonly TimeSpan FastApiRequestTimeout = TimeSpan.FromSeconds(10);
     private static readonly TelegramLinkPreviewOptions DisabledLinkPreviewOptions = new(true);
+    private static readonly TimeZoneInfo KyivTimeZone = ResolveKyivTimeZone();
+
+    private static TimeZoneInfo ResolveKyivTimeZone()
+    {
+        foreach (var id in new[] { "Europe/Kyiv", "Europe/Kiev", "FLE Standard Time" })
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById(id);
+            }
+            catch (TimeZoneNotFoundException)
+            {
+            }
+        }
+
+        return TimeZoneInfo.Utc;
+    }
+
+    private static DateTime ToKyivTime(DateTime timestamp)
+    {
+        var utc = timestamp.Kind == DateTimeKind.Utc
+            ? timestamp
+            : (timestamp.Kind == DateTimeKind.Local ? timestamp.ToUniversalTime() : DateTime.SpecifyKind(timestamp, DateTimeKind.Utc));
+        return TimeZoneInfo.ConvertTimeFromUtc(utc, KyivTimeZone);
+    }
 
     private string? GetBotToken() =>
         (configuration["Telegram:BotToken"] ?? configuration["TELEGRAM_BOT_TOKEN"])?.Trim();
@@ -618,7 +645,7 @@ public sealed class TelegramBotClient(
             payout.Amount,
             WebUtility.HtmlEncode(payout.CardNumber),
             holderLine,
-            payout.CreatedAt.ToLocalTime());
+            ToKyivTime(payout.CreatedAt));
     }
 
     public static TelegramInlineKeyboardMarkup CreatePayoutApprovalInlineMarkup(Guid payoutId)
@@ -660,39 +687,62 @@ public sealed class TelegramBotClient(
         var requestUri = BuildBotApiUri(botToken, "sendMessage");
         var payload = new TelegramSendMessageRequest(telegramUserId, text, "HTML", replyMarkup, DisabledLinkPreviewOptions);
 
-        try
+        for (var attempt = 1; attempt <= MaxSendAttempts; attempt++)
         {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(FastApiRequestTimeout);
-
-            var client = httpClientFactory.CreateClient(HttpClientName);
-            using var response = await client.PostAsJsonAsync(requestUri, payload, timeoutCts.Token);
-
-            if (!response.IsSuccessStatusCode)
+            try
             {
+                using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeoutCts.CancelAfter(FastApiRequestTimeout);
+
+                var client = httpClientFactory.CreateClient(HttpClientName);
+                using var response = await client.PostAsJsonAsync(requestUri, payload, timeoutCts.Token);
+
+                if (response.IsSuccessStatusCode)
+                {
+                    return true;
+                }
+
+                var statusCode = (int)response.StatusCode;
+                var isTransientStatus = statusCode == (int)HttpStatusCode.TooManyRequests || statusCode >= 500;
                 var errorBody = await response.Content.ReadAsStringAsync(timeoutCts.Token);
+
                 logger.LogWarning(
-                    "Telegram Bot API повернув статус {StatusCode} при відправці сповіщення у чат {ChatId} (партнер {PartnerId}): {Body}",
-                    (int)response.StatusCode,
+                    "Telegram Bot API повернув статус {StatusCode} (спроба {Attempt}/{MaxAttempts}) при відправці сповіщення у чат {ChatId} (партнер {PartnerId}): {Body}",
+                    statusCode,
+                    attempt,
+                    MaxSendAttempts,
                     telegramUserId,
                     partnerId,
                     errorBody);
-                return false;
+
+                if (!isTransientStatus || attempt == MaxSendAttempts)
+                {
+                    return false;
+                }
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                logger.LogWarning(
+                    ex,
+                    "Помилка при відправці сповіщення в Telegram для партнера {PartnerId} (спроба {Attempt}/{MaxAttempts}).",
+                    partnerId,
+                    attempt,
+                    MaxSendAttempts);
+
+                if (attempt == MaxSendAttempts)
+                {
+                    return false;
+                }
             }
 
-            return true;
+            await Task.Delay(TransientRetryDelay, cancellationToken);
         }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            throw;
-        }
-        catch (Exception)
-        {
-            logger.LogWarning(
-                "Помилка при відправці сповіщення в Telegram для партнера {PartnerId}.",
-                partnerId);
-            return false;
-        }
+
+        return false;
     }
 
     private string BuildBotApiUri(string botToken, string method)

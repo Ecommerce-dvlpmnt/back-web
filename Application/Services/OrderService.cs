@@ -202,10 +202,29 @@ public sealed class OrderService(
         var order = await dbContext.Orders
             .AsNoTracking()
             .Include(o => o.Items)
+                .ThenInclude(i => i.Product)
             .Include(o => o.Referrer)
+            .Include(o => o.PromoCode)
             .Include(o => o.StatusHistory)
                 .ThenInclude(h => h.ChangedByAdmin)
             .FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+
+        return order is null ? null : MapToAdminDetailResponse(order);
+    }
+
+    public async Task<AdminOrderDetailResponse?> GetAdminOrderDetailByNumberAsync(
+        int orderNumber,
+        CancellationToken cancellationToken = default)
+    {
+        var order = await dbContext.Orders
+            .AsNoTracking()
+            .Include(o => o.Items)
+                .ThenInclude(i => i.Product)
+            .Include(o => o.Referrer)
+            .Include(o => o.PromoCode)
+            .Include(o => o.StatusHistory)
+                .ThenInclude(h => h.ChangedByAdmin)
+            .FirstOrDefaultAsync(o => o.OrderNumber == orderNumber, cancellationToken);
 
         return order is null ? null : MapToAdminDetailResponse(order);
     }
@@ -263,6 +282,7 @@ public sealed class OrderService(
         var now = DateTime.UtcNow;
 
         await ReturnStockAsync(order, now, cancellationToken);
+        await ReturnPromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
 
         order.OrderStatus = OrderStatus.Cancelled;
         order.UpdatedAt = now;
@@ -331,14 +351,17 @@ public sealed class OrderService(
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
-            var s = query.Search.Trim().ToLower();
+            var s = query.Search.Trim();
+            var pattern = $"%{s}%";
+            var parsedOrderNum = int.TryParse(s.TrimStart('#'), out var num) ? num : (int?)null;
+
             dbQuery = dbQuery.Where(o =>
-                o.CustomerPhone.Contains(s) ||
-                o.CustomerFirstName.ToLower().Contains(s) ||
-                o.CustomerLastName.ToLower().Contains(s) ||
-                o.PublicId.ToLower().Contains(s) ||
-                o.OrderNumber.ToString().Contains(s) ||
-                (o.CustomerEmail != null && o.CustomerEmail.ToLower().Contains(s)));
+                (parsedOrderNum.HasValue && o.OrderNumber == parsedOrderNum.Value) ||
+                EF.Functions.ILike(o.CustomerPhone, pattern) ||
+                EF.Functions.ILike(o.CustomerFirstName, pattern) ||
+                EF.Functions.ILike(o.CustomerLastName, pattern) ||
+                EF.Functions.ILike(o.PublicId, pattern) ||
+                (o.CustomerEmail != null && EF.Functions.ILike(o.CustomerEmail, pattern)));
         }
 
         var totalCount = await dbQuery.CountAsync(cancellationToken);
@@ -398,10 +421,12 @@ public sealed class OrderService(
         if (OrderStockTransitionPolicy.RequiresStockReturn(oldStatus, newStatus))
         {
             await ReturnStockAsync(order, now, cancellationToken);
+            await ReturnPromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
         }
         else if (OrderStockTransitionPolicy.RequiresStockDeduction(oldStatus, newStatus))
         {
             await DeductStockAsync(order, now, cancellationToken);
+            await ReconsumePromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
             if (order.ReferrerId.HasValue && order.ReferralRewardStatus == ReferralRewardStatus.Cancelled)
             {
                 order.ReferralRewardStatus = ReferralRewardStatus.Pending;
@@ -517,7 +542,7 @@ public sealed class OrderService(
 
             if (order.OrderStatus is OrderStatus.Cancelled or OrderStatus.Refused or OrderStatus.Returned)
             {
-                throw new InvalidOperationException("Не можна підтвердити оплату для скасованого або поверненого замовлення.");
+                throw new DomainConflictException("Не можна підтвердити оплату для скасованого або поверненого замовлення.");
             }
 
             var now = DateTime.UtcNow;
@@ -653,7 +678,7 @@ public sealed class OrderService(
                 return new OrderPaymentConfirmationResponse(MapToResponse(order), null, false);
             }
 
-            throw new InvalidOperationException("Не можна змінити статус вже оплаченого замовлення на Failed.");
+            throw new DomainConflictException("Не можна змінити статус вже оплаченого замовлення на Failed.");
         }
 
         // Якщо клієнт вже створив новий інвойс, ігноруємо запізнілий expired від старого інвойсу
@@ -674,29 +699,12 @@ public sealed class OrderService(
         var autoCancelledOnExpire = false;
         if (request.CancelOrderOnFailure
             && request.PaymentStatus == PaymentStatus.Failed
-            && order.OrderStatus == OrderStatus.New)
+            && order.OrderStatus == OrderStatus.New
+            && order.PaymentMethod == PaymentMethod.Online)
         {
             var oldStatus = order.OrderStatus;
             await ReturnStockAsync(order, now, cancellationToken);
-
-            if (order.PromoCodeId.HasValue)
-            {
-                var promo = isRelational
-                    ? await dbContext.PromoCodes
-                        .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE \"Id\" = {order.PromoCodeId.Value} FOR UPDATE")
-                        .FirstOrDefaultAsync(cancellationToken)
-                    : await dbContext.PromoCodes
-                        .FirstOrDefaultAsync(p => p.Id == order.PromoCodeId.Value, cancellationToken);
-
-                if (promo is not null && promo.UsedCount > 0)
-                {
-                    promo.UsedCount -= 1;
-                    if (!promo.MaxUses.HasValue || promo.MaxUses.Value <= 0 || promo.UsedCount < promo.MaxUses.Value)
-                    {
-                        promo.IsActive = true;
-                    }
-                }
-            }
+            await ReturnPromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
 
             order.OrderStatus = OrderStatus.Cancelled;
             order.UpdatedAt = now;
@@ -998,6 +1006,563 @@ public sealed class OrderService(
             DiscountAmount: order.DiscountAmount);
     }
 
+    public async Task<OrderResponse> UpdateStatusByNumberAsync(
+        int orderNumber,
+        UpdateOrderStatusRequest request,
+        Guid? adminId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var orderId = await dbContext.Orders
+            .AsNoTracking()
+            .Where(o => o.OrderNumber == orderNumber)
+            .Select(o => (Guid?)o.Id)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new KeyNotFoundException($"Замовлення #{orderNumber} не знайдено.");
+
+        return await UpdateStatusAsync(orderId, request, adminId, cancellationToken);
+    }
+
+    public async Task<AdminOrderDetailResponse> PatchOrderByNumberAsync(
+        int orderNumber,
+        PatchOrderRequest request,
+        Guid? adminId = null,
+        string? actorLabel = null,
+        CancellationToken cancellationToken = default)
+    {
+        var orderId = await dbContext.Orders
+            .AsNoTracking()
+            .Where(o => o.OrderNumber == orderNumber)
+            .Select(o => (Guid?)o.Id)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new KeyNotFoundException($"Замовлення #{orderNumber} не знайдено.");
+
+        return await PatchOrderAsync(orderId, request, adminId, actorLabel, cancellationToken);
+    }
+
+    public async Task<AdminOrderDetailResponse> PatchOrderAsync(
+        Guid id,
+        PatchOrderRequest request,
+        Guid? adminId = null,
+        string? actorLabel = null,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var isRelational = dbContext.Database.IsRelational();
+        await using var transaction = isRelational
+            ? await dbContext.Database.BeginTransactionAsync(cancellationToken)
+            : null;
+
+        var order = isRelational
+            ? await dbContext.Orders
+                .FromSqlInterpolated($"SELECT * FROM \"Orders\" WHERE \"Id\" = {id} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken)
+            : await dbContext.Orders
+                .FirstOrDefaultAsync(o => o.Id == id, cancellationToken);
+
+        if (order is null)
+        {
+            throw new KeyNotFoundException($"Замовлення з ID '{id}' не знайдено.");
+        }
+
+        await dbContext.Entry(order)
+            .Collection(o => o.Items)
+            .LoadAsync(cancellationToken);
+
+        var changeLog = new List<string>();
+        var now = DateTime.UtcNow;
+
+        // 1. Оновлення контактних даних покупця (лише передані поля)
+        if (request.CustomerFirstName is not null || request.CustomerLastName is not null)
+        {
+            var rawFirst = request.CustomerFirstName ?? order.CustomerFirstName;
+            var rawLast = request.CustomerLastName ?? order.CustomerLastName;
+            var (normFirst, normLast) = NormalizeCustomerName(rawFirst, rawLast);
+
+            if (normFirst != order.CustomerFirstName || normLast != order.CustomerLastName)
+            {
+                changeLog.Add($"Отримувач: {order.CustomerFirstName} {order.CustomerLastName} → {normFirst} {normLast}");
+                order.CustomerFirstName = normFirst;
+                order.CustomerLastName = normLast;
+            }
+        }
+
+        if (request.CustomerPhone is not null)
+        {
+            if (!PhoneNumberNormalizer.TryNormalize(request.CustomerPhone, out var normPhone))
+            {
+                throw new ArgumentException(
+                    "Некоректний номер телефону. Вкажіть український номер у форматі +380XXXXXXXXX.",
+                    nameof(request));
+            }
+
+            if (normPhone != order.CustomerPhone)
+            {
+                changeLog.Add($"Телефон: {order.CustomerPhone} → {normPhone}");
+                order.CustomerPhone = normPhone;
+            }
+        }
+
+        if (request.CustomerEmail is not null)
+        {
+            var normEmail = string.IsNullOrWhiteSpace(request.CustomerEmail) ? null : request.CustomerEmail.Trim();
+            if (normEmail != order.CustomerEmail)
+            {
+                changeLog.Add("Оновлено email клієнта");
+                order.CustomerEmail = normEmail;
+            }
+        }
+
+        if (request.CustomerComment is not null)
+        {
+            var normComment = string.IsNullOrWhiteSpace(request.CustomerComment) ? null : request.CustomerComment.Trim();
+            if (normComment != order.CustomerComment)
+            {
+                changeLog.Add("Оновлено коментар клієнта");
+                order.CustomerComment = normComment;
+            }
+        }
+
+        if (request.AdminComment is not null)
+        {
+            var normAdminComment = string.IsNullOrWhiteSpace(request.AdminComment) ? null : request.AdminComment.Trim();
+            if (normAdminComment != order.AdminComment)
+            {
+                changeLog.Add("Оновлено внутрішній коментар");
+                order.AdminComment = normAdminComment;
+            }
+        }
+
+        // 2. Оновлення доставки Нової Пошти
+        if (request.DeliveryCityRef is not null)
+        {
+            order.DeliveryCityRef = string.IsNullOrWhiteSpace(request.DeliveryCityRef) ? null : request.DeliveryCityRef.Trim();
+        }
+
+        if (request.DeliveryCityName is not null)
+        {
+            var normCity = RequireDeliveryField(
+                request.DeliveryCityName,
+                "Вкажіть місто доставки.",
+                150,
+                "Назва міста не може перевищувати 150 символів.");
+            if (normCity != order.DeliveryCityName)
+            {
+                changeLog.Add($"Місто: {order.DeliveryCityName} → {normCity}");
+                order.DeliveryCityName = normCity;
+            }
+        }
+
+        if (request.DeliveryWarehouseRef is not null)
+        {
+            order.DeliveryWarehouseRef = string.IsNullOrWhiteSpace(request.DeliveryWarehouseRef) ? null : request.DeliveryWarehouseRef.Trim();
+        }
+
+        if (request.DeliveryWarehouseName is not null)
+        {
+            var normWarehouse = RequireDeliveryField(
+                request.DeliveryWarehouseName,
+                "Вкажіть відділення або поштомат Нової Пошти.",
+                250,
+                "Назва відділення не може перевищувати 250 символів.");
+
+            if (!string.IsNullOrWhiteSpace(request.DeliveryType)
+                && !normWarehouse.Contains(request.DeliveryType, StringComparison.OrdinalIgnoreCase))
+            {
+                normWarehouse = $"{request.DeliveryType.Trim()}: {normWarehouse}";
+            }
+
+            if (normWarehouse != order.DeliveryWarehouseName)
+            {
+                changeLog.Add($"Відділення: {order.DeliveryWarehouseName} → {normWarehouse}");
+                order.DeliveryWarehouseName = normWarehouse;
+            }
+        }
+
+        // 3. Зміна способу оплати
+        if (request.PaymentMethod.HasValue && request.PaymentMethod.Value != order.PaymentMethod)
+        {
+            if (order.PaymentStatus == PaymentStatus.Paid && request.PaymentMethod.Value != order.PaymentMethod)
+            {
+                throw new InvalidOperationException("Не можна змінити спосіб оплати для вже оплаченого замовлення.");
+            }
+
+            changeLog.Add($"Спосіб оплати: {order.PaymentMethod} → {request.PaymentMethod.Value}");
+            order.PaymentMethod = request.PaymentMethod.Value;
+
+            if (order.PaymentMethod != PaymentMethod.Online
+                && order.PaymentStatus != PaymentStatus.Paid
+                && order.PaymentProvider == "Monobank")
+            {
+                order.ExternalPaymentId = null;
+                order.PaymentProvider = null;
+            }
+        }
+
+        // 4. Редагування / заміна позицій замовлення з блокуванням залишків FOR UPDATE
+        var hasItemRequest = request.Items is not null || (request.ItemOperations is { Count: > 0 });
+        var hasDiscountRequest = request.ClearPromoCode || !string.IsNullOrWhiteSpace(request.PromoCode) || request.CustomDiscountAmount.HasValue;
+
+        var requestedIds = new HashSet<Guid>(order.Items.Select(i => i.ProductId));
+        var requestedSkus = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        if (request.Items is not null)
+        {
+            foreach (var it in request.Items)
+            {
+                if (it.ProductId.HasValue && it.ProductId.Value != Guid.Empty)
+                    requestedIds.Add(it.ProductId.Value);
+                if (!string.IsNullOrWhiteSpace(it.Sku))
+                    requestedSkus.Add(it.Sku.Trim().ToUpperInvariant());
+            }
+        }
+
+        if (request.ItemOperations is not null)
+        {
+            foreach (var op in request.ItemOperations)
+            {
+                if (op.ProductId.HasValue && op.ProductId.Value != Guid.Empty)
+                    requestedIds.Add(op.ProductId.Value);
+                if (op.OldProductId.HasValue && op.OldProductId.Value != Guid.Empty)
+                    requestedIds.Add(op.OldProductId.Value);
+                if (!string.IsNullOrWhiteSpace(op.Sku))
+                    requestedSkus.Add(op.Sku.Trim().ToUpperInvariant());
+                if (!string.IsNullOrWhiteSpace(op.OldSku))
+                    requestedSkus.Add(op.OldSku.Trim().ToUpperInvariant());
+            }
+        }
+
+        if (requestedSkus.Count > 0)
+        {
+            var skuArray = requestedSkus.ToArray();
+            var resolvedSkuIds = await dbContext.Products
+                .AsNoTracking()
+                .Where(p => skuArray.Contains(p.Sku.ToUpper()))
+                .Select(p => p.Id)
+                .ToListAsync(cancellationToken);
+
+            foreach (var sid in resolvedSkuIds)
+                requestedIds.Add(sid);
+        }
+
+        var sortedProductIds = requestedIds.Order().ToArray();
+        Dictionary<Guid, Product> lockedProducts;
+        if (sortedProductIds.Length == 0)
+        {
+            lockedProducts = new Dictionary<Guid, Product>();
+        }
+        else if (isRelational && hasItemRequest)
+        {
+            lockedProducts = await dbContext.Products
+                .FromSqlInterpolated($"SELECT * FROM \"Products\" WHERE \"Id\" = ANY ({sortedProductIds}) ORDER BY \"Id\" FOR UPDATE")
+                .ToDictionaryAsync(p => p.Id, cancellationToken);
+        }
+        else
+        {
+            lockedProducts = await dbContext.Products
+                .Where(p => sortedProductIds.Contains(p.Id))
+                .ToDictionaryAsync(p => p.Id, cancellationToken);
+        }
+
+        var productsBySkuUpper = lockedProducts.Values
+            .Where(p => !string.IsNullOrWhiteSpace(p.Sku))
+            .GroupBy(p => p.Sku.Trim().ToUpperInvariant())
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        var plan = OrderPatchEngine.PlanItemChanges(order, request, lockedProducts, productsBySkuUpper);
+        var stockChanged = false;
+
+        if (plan.ItemsModified || hasDiscountRequest)
+        {
+            if (!OrderPatchEngine.CanModifyOrderItems(order.OrderStatus))
+            {
+                throw new InvalidOperationException(
+                    $"Не можна змінювати товари або знижку у замовленні зі статусом '{order.OrderStatus}'.");
+            }
+
+            foreach (var (pid, stockDelta) in plan.StockAdjustments)
+            {
+                if (stockDelta != 0 && lockedProducts.TryGetValue(pid, out var prod))
+                {
+                    prod.Stock += stockDelta;
+                    prod.StockUpdatedAt = now;
+                    stockChanged = true;
+                }
+            }
+
+            // Оновлюємо рядки замовлення in-place, щоб не порушувати унікальний індекс (OrderId, ProductId)
+            var plannedByPid = plan.Items.ToDictionary(i => i.ProductId);
+            var toRemove = order.Items.Where(i => !plannedByPid.ContainsKey(i.ProductId)).ToList();
+            foreach (var rem in toRemove)
+            {
+                dbContext.OrderItems.Remove(rem);
+                order.Items.Remove(rem);
+            }
+
+            var existingLinesByPid = order.Items.ToDictionary(i => i.ProductId);
+            foreach (var planned in plan.Items)
+            {
+                if (existingLinesByPid.TryGetValue(planned.ProductId, out var existingLine))
+                {
+                    existingLine.ProductNameSnapshot = planned.ProductNameSnapshot;
+                    existingLine.Quantity = planned.Quantity;
+                    existingLine.UnitPrice = planned.UnitPrice;
+                    existingLine.UnitDropPrice = planned.UnitDropPrice;
+                }
+                else
+                {
+                    order.Items.Add(new OrderItem
+                    {
+                        Id = Guid.NewGuid(),
+                        OrderId = order.Id,
+                        ProductId = planned.ProductId,
+                        ProductNameSnapshot = planned.ProductNameSnapshot,
+                        Quantity = planned.Quantity,
+                        UnitPrice = planned.UnitPrice,
+                        UnitDropPrice = planned.UnitDropPrice
+                    });
+                }
+            }
+
+            changeLog.AddRange(plan.ChangeNotes);
+
+            // 5. Перерахунок промокоду, знижки, підсумкової суми, маржі та реферальної винагороди
+            var oldTotalPrice = order.TotalPrice;
+            var subtotal = Math.Round(plan.Items.Sum(i => i.UnitPrice * i.Quantity), 2);
+            var baseProfit = Math.Round(plan.Items.Sum(i => (i.UnitPrice - i.UnitDropPrice) * i.Quantity), 2);
+
+            if (request.ClearPromoCode && order.PromoCodeId.HasValue)
+            {
+                await ReturnPromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
+                order.PromoCodeId = null;
+                order.DiscountAmount = 0m;
+                changeLog.Add("Промокод скасовано");
+            }
+            else if (!string.IsNullOrWhiteSpace(request.PromoCode))
+            {
+                var normCode = request.PromoCode.Trim().ToUpperInvariant();
+                var newPromo = isRelational
+                    ? await dbContext.PromoCodes
+                        .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE \"Code\" = {normCode} FOR UPDATE")
+                        .FirstOrDefaultAsync(cancellationToken)
+                    : await dbContext.PromoCodes
+                        .FirstOrDefaultAsync(p => p.Code == normCode, cancellationToken);
+
+                if (newPromo is null)
+                {
+                    throw new KeyNotFoundException($"Промокод '{normCode}' не знайдено.");
+                }
+
+                if (order.PromoCodeId != newPromo.Id)
+                {
+                    if (!newPromo.IsActive || (newPromo.MaxUses.HasValue && newPromo.MaxUses.Value > 0 && newPromo.UsedCount >= newPromo.MaxUses.Value))
+                    {
+                        throw new InvalidOperationException($"Промокод '{normCode}' неактивний або вичерпав ліміт використань.");
+                    }
+
+                    if (order.PromoCodeId.HasValue)
+                    {
+                        await ReturnPromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
+                    }
+
+                    newPromo.UsedCount += 1;
+                    if (newPromo.MaxUses.HasValue && newPromo.MaxUses.Value > 0 && newPromo.UsedCount >= newPromo.MaxUses.Value)
+                    {
+                        newPromo.IsActive = false;
+                    }
+
+                    order.PromoCodeId = newPromo.Id;
+                    changeLog.Add($"Застосовано промокод {newPromo.Code} (-{newPromo.DiscountPercent:0.##}%)");
+                }
+
+                order.DiscountAmount = Math.Round(subtotal * newPromo.DiscountPercent / 100m, 2, MidpointRounding.AwayFromZero);
+            }
+            else if (request.CustomDiscountAmount.HasValue)
+            {
+                if (order.PromoCodeId.HasValue)
+                {
+                    await ReturnPromoCodeUsageAsync(order.PromoCodeId, cancellationToken);
+                    order.PromoCodeId = null;
+                }
+
+                var customDisc = Math.Min(subtotal, Math.Round(request.CustomDiscountAmount.Value, 2));
+                if (customDisc != order.DiscountAmount)
+                {
+                    changeLog.Add($"Ручна знижка: {order.DiscountAmount:0.00} → {customDisc:0.00} грн");
+                }
+                order.DiscountAmount = customDisc;
+            }
+            else if (order.PromoCodeId.HasValue)
+            {
+                var currentPromo = await dbContext.PromoCodes
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Id == order.PromoCodeId.Value, cancellationToken);
+                if (currentPromo is not null)
+                {
+                    order.DiscountAmount = Math.Round(subtotal * currentPromo.DiscountPercent / 100m, 2, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    order.DiscountAmount = Math.Min(subtotal, order.DiscountAmount);
+                }
+            }
+            else
+            {
+                order.DiscountAmount = Math.Min(subtotal, order.DiscountAmount);
+            }
+
+            var newTotalPrice = Math.Max(0m, Math.Round(subtotal - order.DiscountAmount, 2));
+            var newTotalProfit = Math.Round(baseProfit - order.DiscountAmount, 2);
+
+            if (order.PaymentStatus == PaymentStatus.Paid && newTotalPrice != oldTotalPrice)
+            {
+                if (!request.AllowPaidTotalChange)
+                {
+                    throw new InvalidOperationException(
+                        $"Замовлення вже оплачене ({oldTotalPrice:0.00} грн), а нова сума становить {newTotalPrice:0.00} грн. Передайте allowPaidTotalChange=true для підтвердження перерахунку доплати або повернення різниці.");
+                }
+
+                var diff = newTotalPrice - oldTotalPrice;
+                var balanceNote = diff > 0m
+                    ? $"[Оплата] Доплата від клієнта після заміни: +{diff:0.00} грн (було сплачено {oldTotalPrice:0.00} грн)"
+                    : $"[Оплата] До повернення клієнту після заміни: {diff:0.00} грн (було сплачено {oldTotalPrice:0.00} грн)";
+                changeLog.Add(balanceNote);
+                ApplyPaymentMetadata(order, null, null, balanceNote, now);
+            }
+
+            if (newTotalPrice != oldTotalPrice)
+            {
+                changeLog.Add($"Сума: {oldTotalPrice:0.00} → {newTotalPrice:0.00} грн");
+            }
+
+            order.TotalPrice = newTotalPrice;
+            order.TotalProfit = newTotalProfit;
+
+            // Скидаємо старий неоплачений рахунок Monobank, щоб при наступній оплаті сформувався актуальний фіскальний кошик
+            if (order.PaymentStatus != PaymentStatus.Paid
+                && order.PaymentProvider == "Monobank"
+                && !string.IsNullOrWhiteSpace(order.ExternalPaymentId))
+            {
+                order.ExternalPaymentId = null;
+            }
+
+            // Перераховуємо реферальну винагороду у холді (Pending)
+            if (order.ReferrerId.HasValue && order.ReferralRewardStatus == ReferralRewardStatus.Pending)
+            {
+                var partner = await dbContext.Partners
+                    .AsNoTracking()
+                    .FirstOrDefaultAsync(p => p.Id == order.ReferrerId.Value, cancellationToken);
+                if (partner is not null)
+                {
+                    order.ReferralRewardAmount = Math.Round(
+                        order.TotalPrice * partner.CommissionPercent / 100m,
+                        2,
+                        MidpointRounding.AwayFromZero);
+                }
+            }
+        }
+
+        if (changeLog.Count > 0 || !string.IsNullOrWhiteSpace(request.Comment))
+        {
+            order.UpdatedAt = now;
+            var actorPrefix = !string.IsNullOrWhiteSpace(actorLabel) ? $"[{actorLabel}] " : string.Empty;
+            var userNote = !string.IsNullOrWhiteSpace(request.Comment) ? $"{request.Comment.Trim()}. " : string.Empty;
+            var summaryComment = $"{actorPrefix}{userNote}{string.Join("; ", changeLog)}".Trim();
+            if (summaryComment.Length > 1000)
+            {
+                summaryComment = summaryComment[..1000];
+            }
+
+            dbContext.OrderStatusHistory.Add(new OrderStatusHistory
+            {
+                Id = Guid.NewGuid(),
+                OrderId = order.Id,
+                OldStatus = order.OrderStatus,
+                NewStatus = order.OrderStatus,
+                ChangedByAdminId = adminId,
+                Comment = summaryComment,
+                CreatedAt = now
+            });
+
+            await auditLogService.LogAsync(
+                AuditLogActions.OrderUpdated,
+                AuditLogEntityTypes.Order,
+                order.Id.ToString(),
+                new
+                {
+                    orderNumber = order.OrderNumber,
+                    publicId = order.PublicId,
+                    actor = actorLabel ?? (adminId?.ToString() ?? "admin"),
+                    changes = changeLog.ToArray(),
+                    comment = request.Comment,
+                    totalPrice = order.TotalPrice,
+                    totalProfit = order.TotalProfit
+                },
+                cancellationToken);
+
+            await dbContext.SaveChangesAsync(cancellationToken);
+        }
+
+        if (transaction is not null)
+        {
+            await transaction.CommitAsync(cancellationToken);
+        }
+
+        if (stockChanged)
+        {
+            cacheInvalidator?.InvalidateAll();
+        }
+
+        return await GetAdminOrderDetailAsync(order.Id, cancellationToken)
+            ?? throw new KeyNotFoundException($"Замовлення з ID '{order.Id}' не знайдено.");
+    }
+
+    private async Task ReturnPromoCodeUsageAsync(Guid? promoCodeId, CancellationToken cancellationToken)
+    {
+        if (!promoCodeId.HasValue)
+            return;
+
+        var isRelational = dbContext.Database.IsRelational();
+        var promo = isRelational
+            ? await dbContext.PromoCodes
+                .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE \"Id\" = {promoCodeId.Value} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken)
+            : await dbContext.PromoCodes
+                .FirstOrDefaultAsync(p => p.Id == promoCodeId.Value, cancellationToken);
+
+        if (promo is not null && promo.UsedCount > 0)
+        {
+            promo.UsedCount -= 1;
+            if (!promo.MaxUses.HasValue || promo.MaxUses.Value <= 0 || promo.UsedCount < promo.MaxUses.Value)
+            {
+                promo.IsActive = true;
+            }
+        }
+    }
+
+    private async Task ReconsumePromoCodeUsageAsync(Guid? promoCodeId, CancellationToken cancellationToken)
+    {
+        if (!promoCodeId.HasValue)
+            return;
+
+        var isRelational = dbContext.Database.IsRelational();
+        var promo = isRelational
+            ? await dbContext.PromoCodes
+                .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE \"Id\" = {promoCodeId.Value} FOR UPDATE")
+                .FirstOrDefaultAsync(cancellationToken)
+            : await dbContext.PromoCodes
+                .FirstOrDefaultAsync(p => p.Id == promoCodeId.Value, cancellationToken);
+
+        if (promo is not null)
+        {
+            promo.UsedCount += 1;
+            if (promo.MaxUses.HasValue && promo.MaxUses.Value > 0 && promo.UsedCount >= promo.MaxUses.Value)
+            {
+                promo.IsActive = false;
+            }
+        }
+    }
+
     private static AdminOrderDetailResponse MapToAdminDetailResponse(Order order)
     {
         var fullName = $"{order.CustomerFirstName} {order.CustomerLastName}".Trim();
@@ -1034,7 +1599,8 @@ public sealed class OrderService(
                     item.UnitPrice,
                     item.UnitDropPrice,
                     item.UnitPrice * item.Quantity,
-                    (item.UnitPrice - item.UnitDropPrice) * item.Quantity))
+                    (item.UnitPrice - item.UnitDropPrice) * item.Quantity,
+                    item.Product?.Sku))
                 .ToArray(),
             StatusHistory: order.StatusHistory
                 .OrderByDescending(h => h.CreatedAt)
@@ -1051,6 +1617,8 @@ public sealed class OrderService(
             ReferrerName: order.Referrer?.Name,
             ReferralCode: order.Referrer?.ReferralCode,
             ReferralRewardAmount: order.ReferralRewardAmount,
-            ReferralRewardStatus: order.ReferralRewardStatus);
+            ReferralRewardStatus: order.ReferralRewardStatus,
+            DiscountAmount: order.DiscountAmount,
+            PromoCode: order.PromoCode?.Code);
     }
 }

@@ -4,14 +4,28 @@ using EcommerceBackend.Application.Security;
 using EcommerceBackend.Data;
 using EcommerceBackend.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace EcommerceBackend.Application.Services;
 
 public sealed class AdminAuthService(
     AppDbContext dbContext,
     IPasswordHasher passwordHasher,
-    IJwtTokenService jwtTokenService) : IAdminAuthService
+    IJwtTokenService jwtTokenService,
+    IMemoryCache? memoryCache = null) : IAdminAuthService
 {
+    public const string AuthStateCachePrefix = "admin:auth-state:";
+
+    private static readonly HashSet<string> AllowedRoles = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Admin",
+        "Manager"
+    };
+
+    // Фіктивний PBKDF2-хеш (100 000 ітерацій) для захисту від перебору логінів за часом відповіді (timing attack)
+    private const string DummyPasswordHash =
+        "100000.AAAAAAAAAAAAAAAAAAAAAA==.AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+
     public async Task<AdminLoginResponse> LoginAsync(
         AdminLoginRequest request,
         CancellationToken ct = default)
@@ -20,7 +34,13 @@ public sealed class AdminAuthService(
         var admin = await dbContext.Admins
             .FirstOrDefaultAsync(a => a.Username.ToLower() == username, ct);
 
-        if (admin is null || !passwordHasher.VerifyPassword(request.Password, admin.PasswordHash))
+        if (admin is null)
+        {
+            _ = passwordHasher.VerifyPassword(request.Password, DummyPasswordHash);
+            throw new UnauthorizedAccessException("Невірний логін або пароль.");
+        }
+
+        if (!passwordHasher.VerifyPassword(request.Password, admin.PasswordHash))
         {
             throw new UnauthorizedAccessException("Невірний логін або пароль.");
         }
@@ -56,6 +76,16 @@ public sealed class AdminAuthService(
             throw new InvalidOperationException($"Адміністратор з нікнеймом '{request.Username}' вже існує.");
         }
 
+        var requestedRole = string.IsNullOrWhiteSpace(request.Role) ? "Admin" : request.Role.Trim();
+        if (!AllowedRoles.Contains(requestedRole))
+        {
+            throw new ArgumentException($"Непідтримувана роль '{requestedRole}'. Дозволені ролі: Admin, Manager.", nameof(request));
+        }
+
+        var normalizedRole = string.Equals(requestedRole, "Admin", StringComparison.OrdinalIgnoreCase)
+            ? "Admin"
+            : "Manager";
+
         var now = DateTime.UtcNow;
         var admin = new Admin
         {
@@ -64,7 +94,7 @@ public sealed class AdminAuthService(
             Name = string.IsNullOrWhiteSpace(request.Name) ? username : request.Name.Trim(),
             Email = string.IsNullOrWhiteSpace(request.Email) ? null : request.Email.Trim().ToLowerInvariant(),
             PasswordHash = passwordHasher.HashPassword(request.Password),
-            Role = string.IsNullOrWhiteSpace(request.Role) ? "Admin" : request.Role.Trim(),
+            Role = normalizedRole,
             TelegramId = request.TelegramId,
             IsActive = true,
             CreatedAt = now,
@@ -107,6 +137,7 @@ public sealed class AdminAuthService(
         admin.UpdatedAt = DateTime.UtcNow;
 
         await dbContext.SaveChangesAsync(ct);
+        memoryCache?.Remove($"{AuthStateCachePrefix}{adminId:N}");
     }
 
     public async Task DeleteAsync(Guid id, Guid currentAdminId, CancellationToken ct = default)
@@ -133,6 +164,7 @@ public sealed class AdminAuthService(
 
         dbContext.Admins.Remove(admin);
         await dbContext.SaveChangesAsync(ct);
+        memoryCache?.Remove($"{AuthStateCachePrefix}{id:N}");
     }
 
     private static AdminResponse ToDto(Admin admin) => new(

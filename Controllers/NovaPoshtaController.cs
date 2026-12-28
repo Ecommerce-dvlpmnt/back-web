@@ -5,6 +5,7 @@ using EcommerceBackend.Application.Interfaces;
 using EcommerceBackend.Application.Services;
 using EcommerceBackend.Middleware;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.RateLimiting;
 
 namespace EcommerceBackend.Controllers;
 
@@ -18,6 +19,7 @@ public sealed class NovaPoshtaController(
 {
     /// <summary>Пошук міст Нової Пошти за назвою.</summary>
     [HttpGet("cities")]
+    [EnableRateLimiting("public-read-limit")]
     [ProducesResponseType(typeof(NovaPoshtaResult<NovaPoshtaCity>), StatusCodes.Status200OK)]
     public async Task<ActionResult<NovaPoshtaResult<NovaPoshtaCity>>> GetCities(
         [FromQuery] string? search,
@@ -34,7 +36,9 @@ public sealed class NovaPoshtaController(
 
     /// <summary>Відділення та поштомати Нової Пошти у вибраному місті (з опціональним пошуком і пагінацією).</summary>
     [HttpGet("warehouses")]
-    [ProducesResponseType(typeof(NovaPoshtaResult<NovaPoshtaWarehouse>), StatusCodes.Status200OK)]
+    [EnableRateLimiting("public-read-limit")]
+    [ProducesResponseType(typeof(NovaPoshtaResult<NovaPoshtaWarehouse>), StatusCodes.Status200OK)
+    ]
     [ProducesResponseType(typeof(ErrorResponse), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<NovaPoshtaResult<NovaPoshtaWarehouse>>> GetWarehouses(
         [FromQuery] string? cityRef,
