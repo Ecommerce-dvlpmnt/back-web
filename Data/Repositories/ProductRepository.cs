@@ -75,14 +75,18 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
         List<Product> items;
         if (query.Summary)
         {
+            var includeDescription = query.IncludeDescription;
             items = await page.Select(product => new Product
             {
                 Id = product.Id,
                 CategoryId = product.CategoryId,
+                SupplierId = product.SupplierId,
                 Category = new Category { Name = product.Category.Name },
                 Sku = product.Sku,
                 Name = product.Name,
                 Slug = product.Slug,
+                Description = includeDescription ? product.Description : string.Empty,
+                DropPrice = product.DropPrice,
                 Price = product.Price,
                 OldPrice = product.OldPrice,
                 Stock = product.Stock,
@@ -124,6 +128,20 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
     public Task<Product?> GetBySlugAsync(string slug, CancellationToken cancellationToken = default) =>
         GetProductsWithDetails()
             .FirstOrDefaultAsync(product => product.Slug == slug, cancellationToken);
+
+    public async Task<Product?> GetBySkuAsync(string sku, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(sku))
+        {
+            return null;
+        }
+
+        var trimmed = sku.Trim();
+        var upper = trimmed.ToUpperInvariant();
+
+        return await GetProductsWithDetails()
+            .FirstOrDefaultAsync(product => product.Sku == trimmed || product.Sku == upper, cancellationToken);
+    }
 
     public async Task<Product> CreateAsync(Product product, CancellationToken cancellationToken = default)
     {
@@ -209,15 +227,35 @@ public sealed class ProductRepository(AppDbContext dbContext) : IProductReposito
     public Task<bool> HasOrdersAsync(Guid id, CancellationToken cancellationToken = default) =>
         dbContext.OrderItems.AnyAsync(item => item.ProductId == id, cancellationToken);
 
+    public Task<ProductStockSnapshot?> GetStockSnapshotAsync(Guid id, CancellationToken cancellationToken = default) =>
+        dbContext.Products
+            .AsNoTracking()
+            .Where(p => p.Id == id)
+            .Select(p => new ProductStockSnapshot(p.Id, p.Sku, p.Name, p.Stock))
+            .FirstOrDefaultAsync(cancellationToken);
+
     public async Task<bool> UpdateStockAsync(Guid id, int stock, CancellationToken cancellationToken = default)
     {
+        var now = DateTime.UtcNow;
+        if (dbContext.Database.IsRelational())
+        {
+            var affected = await dbContext.Products
+                .Where(p => p.Id == id)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(p => p.Stock, stock)
+                    .SetProperty(p => p.StockUpdatedAt, now)
+                    .SetProperty(p => p.UpdatedAt, now),
+                    cancellationToken);
+            return affected > 0;
+        }
+
         var product = await dbContext.Products.FirstOrDefaultAsync(p => p.Id == id, cancellationToken);
         if (product is null)
             return false;
 
         product.Stock = stock;
-        product.StockUpdatedAt = DateTime.UtcNow;
-        product.UpdatedAt = DateTime.UtcNow;
+        product.StockUpdatedAt = now;
+        product.UpdatedAt = now;
         await dbContext.SaveChangesAsync(cancellationToken);
         return true;
     }

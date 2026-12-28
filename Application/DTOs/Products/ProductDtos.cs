@@ -161,6 +161,14 @@ public sealed class UpdateProductStatusDto
     public bool IsActive { get; init; }
 }
 
+public sealed class UpdateProductPricesDto
+{
+    public decimal? Price { get; init; }
+    public decimal? DropPrice { get; init; }
+    public decimal? OldPrice { get; init; }
+    public bool ClearOldPrice { get; init; }
+}
+
 public sealed class PublicProductQueryParameters
 {
     public List<Guid>? CategoryIds { get; set; }
@@ -197,6 +205,8 @@ public sealed class ProductQueryParameters
     public int PageSize { get; set; } = 12;
     // Opt-in lightweight storefront list. Full product/feed/admin responses stay compatible.
     public bool Summary { get; set; }
+    // When Summary is true, optionally include Description (used by SEO / llms.txt generators without loading images/reviews).
+    public bool IncludeDescription { get; set; }
 }
 
 public sealed class PagedResult<T>

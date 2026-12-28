@@ -25,7 +25,7 @@ public sealed class ReferralService(
 
         return await dbContext.Partners
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.ReferralCode.ToUpper() == normalized, cancellationToken);
+            .FirstOrDefaultAsync(p => p.ReferralCode == normalized, cancellationToken);
     }
 
     public async Task<bool> AttachReferrerAsync(
@@ -84,10 +84,10 @@ public sealed class ReferralService(
 
         var promo = dbContext.Database.IsRelational()
             ? await dbContext.PromoCodes
-                .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE UPPER(\"Code\") = {normalized} FOR UPDATE")
+                .FromSqlInterpolated($"SELECT * FROM \"PromoCodes\" WHERE \"Code\" = {normalized} FOR UPDATE")
                 .FirstOrDefaultAsync(cancellationToken)
             : await dbContext.PromoCodes
-                .FirstOrDefaultAsync(p => p.Code.ToUpper() == normalized, cancellationToken);
+                .FirstOrDefaultAsync(p => p.Code == normalized, cancellationToken);
 
         if (promo is null || !promo.IsActive || (promo.MaxUses.HasValue && promo.MaxUses.Value > 0 && promo.UsedCount >= promo.MaxUses.Value))
         {
@@ -187,11 +187,14 @@ public sealed class ReferralService(
                 ? order.ReferralRewardAmount
                 : Math.Round(order.TotalPrice * partner.CommissionPercent / 100m, 2, MidpointRounding.AwayFromZero);
 
-            partner.TotalEarned += reward;
             order.ReferralRewardAmount = reward;
             order.ReferralRewardStatus = ReferralRewardStatus.Paid;
             order.UpdatedAt = DateTime.UtcNow;
 
+            await dbContext.SaveChangesAsync(cancellationToken);
+
+            var (_, _, _, availableBalance) = await RecalculateWalletLedgerAsync(partner.Id, cancellationToken);
+            partner.TotalEarned = availableBalance;
             await dbContext.SaveChangesAsync(cancellationToken);
 
             if (transaction is not null)
@@ -261,16 +264,19 @@ public sealed class ReferralService(
                 return null;
             }
 
-            if (order.ReferralRewardStatus == ReferralRewardStatus.Paid)
-            {
-                partner.TotalEarned = Math.Max(0m, partner.TotalEarned - order.ReferralRewardAmount);
-            }
-
+            var wasPaidReward = order.ReferralRewardStatus == ReferralRewardStatus.Paid;
             var previousReward = order.ReferralRewardAmount;
             order.ReferralRewardStatus = ReferralRewardStatus.Cancelled;
             order.UpdatedAt = DateTime.UtcNow;
 
             await dbContext.SaveChangesAsync(cancellationToken);
+
+            if (wasPaidReward)
+            {
+                var (_, _, _, availableBalance) = await RecalculateWalletLedgerAsync(partner.Id, cancellationToken);
+                partner.TotalEarned = availableBalance;
+                await dbContext.SaveChangesAsync(cancellationToken);
+            }
 
             if (transaction is not null)
             {
@@ -321,10 +327,14 @@ public sealed class ReferralService(
             .Select(g => new
             {
                 PartnerId = g.Key,
+                PaidSum = g.Where(x => x.ReferralRewardStatus == ReferralRewardStatus.Paid).Sum(x => x.ReferralRewardAmount),
                 PendingSum = g.Where(x => x.ReferralRewardStatus == ReferralRewardStatus.Pending).Sum(x => x.ReferralRewardAmount),
                 TotalOrders = g.Count(),
                 DeliveredOrders = g.Count(x => x.OrderStatus == OrderStatus.Delivered),
-                TotalTurnover = g.Where(x => x.OrderStatus != OrderStatus.Cancelled && x.OrderStatus != OrderStatus.Refused).Sum(x => x.TotalPrice)
+                TotalTurnover = g.Where(x =>
+                    x.OrderStatus != OrderStatus.Cancelled &&
+                    x.OrderStatus != OrderStatus.Refused &&
+                    x.OrderStatus != OrderStatus.Returned).Sum(x => x.TotalPrice)
             })
             .ToDictionaryAsync(x => x.PartnerId, cancellationToken);
 
@@ -337,12 +347,18 @@ public sealed class ReferralService(
         return partners.Select(p =>
         {
             var stats = orderStats.GetValueOrDefault(p.Id);
+            var lifetimeEarned = stats is not null ? Math.Max(stats.PaidSum, p.TotalEarned) : p.TotalEarned;
             var inviter = p.InvitedByPartnerId.HasValue
                 ? partnersById.GetValueOrDefault(p.InvitedByPartnerId.Value)
                 : null;
             var invitedList = invitedLookup.GetValueOrDefault(p.Id);
             var invitedTurnover = invitedList?.Sum(x => orderStats.GetValueOrDefault(x.Id)?.TotalTurnover ?? 0m) ?? 0m;
-            var invitedEarned = invitedList?.Sum(x => x.TotalEarned + (orderStats.GetValueOrDefault(x.Id)?.PendingSum ?? 0m)) ?? 0m;
+            var invitedEarned = invitedList?.Sum(x =>
+            {
+                var st = orderStats.GetValueOrDefault(x.Id);
+                var paid = st is not null ? Math.Max(st.PaidSum, x.TotalEarned) : x.TotalEarned;
+                return paid + (st?.PendingSum ?? 0m);
+            }) ?? 0m;
             var invitedNames = invitedList?.Select(x => x.Name).ToArray();
 
             return new PartnerResponse(
@@ -351,7 +367,7 @@ public sealed class ReferralService(
                 p.Name,
                 p.ReferralCode,
                 p.CommissionPercent,
-                p.TotalEarned,
+                lifetimeEarned,
                 p.CreatedAt,
                 stats?.PendingSum ?? 0m,
                 p.TotalEarned,
@@ -382,21 +398,24 @@ public sealed class ReferralService(
             return null;
         }
 
-        var orders = await dbContext.Orders
+        var stats = await dbContext.Orders
             .AsNoTracking()
             .Where(o => o.ReferrerId == partner.Id)
-            .Select(o => new { o.OrderStatus, o.ReferralRewardStatus, o.ReferralRewardAmount, o.TotalPrice })
-            .ToListAsync(cancellationToken);
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                PaidSum = g.Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Paid).Sum(o => o.ReferralRewardAmount),
+                PendingSum = g.Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending).Sum(o => o.ReferralRewardAmount),
+                TotalOrders = g.Count(),
+                DeliveredOrders = g.Count(o => o.OrderStatus == OrderStatus.Delivered),
+                TotalTurnover = g.Where(o =>
+                    o.OrderStatus != OrderStatus.Cancelled &&
+                    o.OrderStatus != OrderStatus.Refused &&
+                    o.OrderStatus != OrderStatus.Returned).Sum(o => o.TotalPrice)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
 
-        var pendingSum = orders
-            .Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending)
-            .Sum(o => o.ReferralRewardAmount);
-
-        var totalOrders = orders.Count;
-        var deliveredOrders = orders.Count(o => o.OrderStatus == OrderStatus.Delivered);
-        var totalTurnover = orders
-            .Where(o => o.OrderStatus != OrderStatus.Cancelled && o.OrderStatus != OrderStatus.Refused)
-            .Sum(o => o.TotalPrice);
+        var lifetimeEarned = stats is not null ? Math.Max(stats.PaidSum, partner.TotalEarned) : partner.TotalEarned;
 
         return new PartnerResponse(
             partner.Id,
@@ -404,13 +423,13 @@ public sealed class ReferralService(
             partner.Name,
             partner.ReferralCode,
             partner.CommissionPercent,
-            partner.TotalEarned,
+            lifetimeEarned,
             partner.CreatedAt,
-            pendingSum,
+            stats?.PendingSum ?? 0m,
             partner.TotalEarned,
-            totalOrders,
-            deliveredOrders,
-            totalTurnover,
+            stats?.TotalOrders ?? 0,
+            stats?.DeliveredOrders ?? 0,
+            stats?.TotalTurnover ?? 0m,
             partner.CardNumber,
             partner.CardHolderName);
     }
@@ -439,7 +458,7 @@ public sealed class ReferralService(
         }
 
         var duplicateCode = await dbContext.Partners
-            .AnyAsync(p => p.ReferralCode.ToUpper() == code, cancellationToken);
+            .AnyAsync(p => p.ReferralCode == code, cancellationToken);
         if (duplicateCode)
         {
             throw new InvalidOperationException($"Партнер з реферальним кодом '{code}' вже існує.");
@@ -508,7 +527,7 @@ public sealed class ReferralService(
         {
             var normalizedCode = request.ReferralCode.Trim().ToUpperInvariant();
             var duplicate = await dbContext.Partners
-                .AnyAsync(p => p.Id != id && p.ReferralCode.ToUpper() == normalizedCode, cancellationToken);
+                .AnyAsync(p => p.Id != id && p.ReferralCode == normalizedCode, cancellationToken);
 
             if (duplicate)
             {
@@ -555,7 +574,7 @@ public sealed class ReferralService(
 
         var promo = await dbContext.PromoCodes
             .AsNoTracking()
-            .FirstOrDefaultAsync(p => p.Code.ToUpper() == normalized, cancellationToken);
+            .FirstOrDefaultAsync(p => p.Code == normalized, cancellationToken);
 
         if (promo is not null && promo.IsActive && (!promo.MaxUses.HasValue || promo.MaxUses.Value <= 0 || promo.UsedCount < promo.MaxUses.Value))
         {
@@ -588,17 +607,17 @@ public sealed class ReferralService(
             return null;
         }
 
-        var orders = await dbContext.Orders
+        var stats = await dbContext.Orders
             .AsNoTracking()
             .Where(o => o.ReferrerId == partner.Id)
-            .Select(o => new { o.ReferralRewardAmount, o.ReferralRewardStatus, o.OrderStatus })
-            .ToListAsync(cancellationToken);
-
-        var pending = orders
-            .Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending)
-            .Sum(o => o.ReferralRewardAmount);
-
-        var deliveredCount = orders.Count(o => o.OrderStatus == OrderStatus.Delivered);
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Pending = g.Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending).Sum(o => o.ReferralRewardAmount),
+                TotalCount = g.Count(),
+                DeliveredCount = g.Count(o => o.OrderStatus == OrderStatus.Delivered)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
 
         return new BotPartnerProfileResponse(
             partner.Id,
@@ -607,9 +626,9 @@ public sealed class ReferralService(
             partner.ReferralCode,
             partner.CommissionPercent,
             partner.TotalEarned,
-            pending,
-            orders.Count,
-            deliveredCount,
+            stats?.Pending ?? 0m,
+            stats?.TotalCount ?? 0,
+            stats?.DeliveredCount ?? 0,
             partner.CreatedAt,
             partner.CardNumber,
             partner.CardHolderName);
@@ -649,7 +668,7 @@ public sealed class ReferralService(
         else
         {
             var codeExists = await dbContext.Partners
-                .AnyAsync(p => p.ReferralCode.ToUpper() == code, cancellationToken);
+                .AnyAsync(p => p.ReferralCode == code, cancellationToken);
             if (codeExists)
             {
                 throw new InvalidOperationException($"Реферальний код '{code}' вже зайнятий.");
@@ -718,35 +737,38 @@ public sealed class ReferralService(
             return null;
         }
 
-        var orders = await dbContext.Orders
+        var stats = await dbContext.Orders
             .AsNoTracking()
             .Where(o => o.ReferrerId == partner.Id)
-            .Select(o => new { o.TotalPrice, o.ReferralRewardAmount, o.ReferralRewardStatus, o.OrderStatus })
-            .ToListAsync(cancellationToken);
-
-        var pending = orders
-            .Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending)
-            .Sum(o => o.ReferralRewardAmount);
-
-        var totalTurnover = orders
-            .Where(o => o.OrderStatus != OrderStatus.Cancelled && o.OrderStatus != OrderStatus.Refused && o.OrderStatus != OrderStatus.Returned)
-            .Sum(o => o.TotalPrice);
-
-        var deliveredCount = orders.Count(o => o.OrderStatus == OrderStatus.Delivered);
-        var pendingCount = orders.Count(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending);
-        var cancelledCount = orders.Count(o => o.OrderStatus is OrderStatus.Cancelled or OrderStatus.Refused or OrderStatus.Returned);
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Pending = g.Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending).Sum(o => o.ReferralRewardAmount),
+                TotalTurnover = g.Where(o =>
+                    o.OrderStatus != OrderStatus.Cancelled &&
+                    o.OrderStatus != OrderStatus.Refused &&
+                    o.OrderStatus != OrderStatus.Returned).Sum(o => o.TotalPrice),
+                TotalCount = g.Count(),
+                DeliveredCount = g.Count(o => o.OrderStatus == OrderStatus.Delivered),
+                PendingCount = g.Count(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending),
+                CancelledCount = g.Count(o =>
+                    o.OrderStatus == OrderStatus.Cancelled ||
+                    o.OrderStatus == OrderStatus.Refused ||
+                    o.OrderStatus == OrderStatus.Returned)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
 
         return new BotPartnerStatsResponse(
             partner.Name,
             partner.ReferralCode,
             partner.CommissionPercent,
             partner.TotalEarned,
-            pending,
-            totalTurnover,
-            orders.Count,
-            deliveredCount,
-            pendingCount,
-            cancelledCount,
+            stats?.Pending ?? 0m,
+            stats?.TotalTurnover ?? 0m,
+            stats?.TotalCount ?? 0,
+            stats?.DeliveredCount ?? 0,
+            stats?.PendingCount ?? 0,
+            stats?.CancelledCount ?? 0,
             partner.CardNumber,
             partner.CardHolderName);
     }
@@ -780,13 +802,14 @@ public sealed class ReferralService(
 
         var totalCount = await query.CountAsync(cancellationToken);
 
+        // НЕ розкриваємо секретний o.PublicId зовнішнім рефералам, щоб унеможливити доступ до PII клієнтів або скасування замовлень
         var items = await query
             .OrderByDescending(o => o.CreatedAt)
             .Skip(clampedOffset)
             .Take(clampedLimit)
             .Select(o => new BotPartnerOrderDto(
                 o.OrderNumber,
-                o.PublicId,
+                string.Empty,
                 o.TotalPrice,
                 o.ReferralRewardAmount,
                 o.OrderStatus,
@@ -850,13 +873,21 @@ public sealed class ReferralService(
                 throw new ArgumentException("Номер банківської картки повинен містити 16 цифр.", nameof(request));
             }
 
-            if (partner.TotalEarned < request.Amount)
+            var (netPaidRewards, completedPayouts, pendingPayouts, trueAvailable) =
+                await RecalculateWalletLedgerAsync(partner.Id, cancellationToken);
+
+            // Підтримуємо коректність навіть якщо баланс був нарахований вручну без замовлень
+            var effectiveAvailable = (netPaidRewards > 0m || completedPayouts > 0m || pendingPayouts > 0m)
+                ? trueAvailable
+                : partner.TotalEarned;
+
+            if (effectiveAvailable < request.Amount)
             {
                 throw new InvalidOperationException(
-                    $"Недостатньо коштів на балансі. Доступно для виведення: {partner.TotalEarned:0.00} грн.");
+                    $"Недостатньо коштів на балансі. Доступно для виведення: {effectiveAvailable:0.00} грн.");
             }
 
-            partner.TotalEarned -= request.Amount;
+            partner.TotalEarned = Math.Max(0m, Math.Round(effectiveAvailable - request.Amount, 2));
             partner.CardNumber = cleanCard;
             if (!string.IsNullOrWhiteSpace(request.CardHolderName))
             {
@@ -1034,16 +1065,24 @@ public sealed class ReferralService(
                 throw new KeyNotFoundException($"Партнера з ID '{partnerId}' не знайдено.");
             }
 
+            var (netPaidBefore, completedBefore, _, _) =
+                await RecalculateWalletLedgerAsync(partner.Id, cancellationToken);
+
+            if (request.Status == PayoutRequestStatus.Completed && netPaidBefore < completedBefore + payout.Amount)
+            {
+                throw new InvalidOperationException(
+                    $"Неможливо підтвердити виплату {payout.Amount:0.00} грн: частину замовлень партнера було скасовано або повернено (підтверджених нарахувань доступно: {Math.Max(0m, netPaidBefore - completedBefore):0.00} грн). Відхиліть заявку.");
+            }
+
             var now = DateTime.UtcNow;
             payout.Status = request.Status;
             payout.AdminComment = request.AdminComment?.Trim();
             payout.ProcessedAt = now;
 
-            if (request.Status == PayoutRequestStatus.Rejected)
-            {
-                partner.TotalEarned += payout.Amount;
-            }
+            await dbContext.SaveChangesAsync(cancellationToken);
 
+            var (_, _, _, recalculatedAvailable) = await RecalculateWalletLedgerAsync(partner.Id, cancellationToken);
+            partner.TotalEarned = recalculatedAvailable;
             await dbContext.SaveChangesAsync(cancellationToken);
 
             if (transaction is not null)
@@ -1113,14 +1152,14 @@ public sealed class ReferralService(
         else
         {
             var existsInReferrals = await dbContext.Partners
-                .AnyAsync(p => p.ReferralCode.ToUpper() == code, cancellationToken);
+                .AnyAsync(p => p.ReferralCode == code, cancellationToken);
             if (existsInReferrals)
             {
                 throw new InvalidOperationException($"Код '{code}' вже використовується як реферальний код.");
             }
 
             var existsInPromos = await dbContext.PromoCodes
-                .AnyAsync(p => p.Code.ToUpper() == code, cancellationToken);
+                .AnyAsync(p => p.Code == code, cancellationToken);
             if (existsInPromos)
             {
                 throw new InvalidOperationException($"Промокод '{code}' вже існує.");
@@ -1205,10 +1244,11 @@ public sealed class ReferralService(
         var clampedSize = Math.Clamp(pageSize, 1, 20);
         var clampedPage = Math.Max(0, page);
 
-        var localNow = DateTime.Now;
-        var todayStartUtc = DateTime.SpecifyKind(localNow.Date, DateTimeKind.Local).ToUniversalTime();
-        var yesterdayStartUtc = todayStartUtc.AddDays(-1);
-        var weekStartUtc = todayStartUtc.AddDays(-7);
+        var kyivTz = ResolveKyivTimeZone();
+        var kyivNow = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, kyivTz);
+        var todayStartUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(kyivNow.Date, DateTimeKind.Unspecified), kyivTz);
+        var yesterdayStartUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(kyivNow.Date.AddDays(-1), DateTimeKind.Unspecified), kyivTz);
+        var weekStartUtc = TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(kyivNow.Date.AddDays(-7), DateTimeKind.Unspecified), kyivTz);
 
         var query = dbContext.Orders.AsNoTracking();
 
@@ -1366,9 +1406,9 @@ public sealed class ReferralService(
 
             var candidate = new string(chars);
             var exists = await dbContext.Partners
-                .AnyAsync(p => p.ReferralCode.ToUpper() == candidate, cancellationToken)
+                .AnyAsync(p => p.ReferralCode == candidate, cancellationToken)
                 || await dbContext.PromoCodes
-                    .AnyAsync(p => p.Code.ToUpper() == candidate, cancellationToken);
+                    .AnyAsync(p => p.Code == candidate, cancellationToken);
 
             if (!exists)
             {
@@ -1377,6 +1417,55 @@ public sealed class ReferralService(
         }
 
         return "REF" + Guid.NewGuid().ToString("N")[..6].ToUpperInvariant();
+    }
+
+    public static decimal CalculateAvailableWalletBalance(
+        decimal netPaidRewards,
+        decimal completedPayouts,
+        decimal pendingPayouts) =>
+        Math.Max(0m, Math.Round(netPaidRewards - completedPayouts - pendingPayouts, 2, MidpointRounding.AwayFromZero));
+
+    private async Task<(decimal NetPaidRewards, decimal CompletedPayouts, decimal PendingPayouts, decimal AvailableBalance)>
+        RecalculateWalletLedgerAsync(Guid partnerId, CancellationToken cancellationToken)
+    {
+        var netPaidRewards = await dbContext.Orders
+            .AsNoTracking()
+            .Where(o => o.ReferrerId == partnerId && o.ReferralRewardStatus == ReferralRewardStatus.Paid)
+            .SumAsync(o => (decimal?)o.ReferralRewardAmount, cancellationToken) ?? 0m;
+
+        var payoutTotals = await dbContext.PartnerPayoutRequests
+            .AsNoTracking()
+            .Where(p => p.PartnerId == partnerId &&
+                        (p.Status == PayoutRequestStatus.Pending || p.Status == PayoutRequestStatus.Completed))
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                Completed = g.Where(p => p.Status == PayoutRequestStatus.Completed).Sum(p => p.Amount),
+                Pending = g.Where(p => p.Status == PayoutRequestStatus.Pending).Sum(p => p.Amount)
+            })
+            .FirstOrDefaultAsync(cancellationToken);
+
+        var completedPayouts = payoutTotals?.Completed ?? 0m;
+        var pendingPayouts = payoutTotals?.Pending ?? 0m;
+        var available = CalculateAvailableWalletBalance(netPaidRewards, completedPayouts, pendingPayouts);
+
+        return (netPaidRewards, completedPayouts, pendingPayouts, available);
+    }
+
+    private static TimeZoneInfo ResolveKyivTimeZone()
+    {
+        foreach (var id in new[] { "Europe/Kyiv", "Europe/Kiev", "FLE Standard Time" })
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById(id);
+            }
+            catch (TimeZoneNotFoundException)
+            {
+            }
+        }
+
+        return TimeZoneInfo.Utc;
     }
 
     private static PartnerResponse MapToPartnerResponse(Partner partner, decimal pendingBalance)

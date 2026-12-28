@@ -44,6 +44,12 @@ public sealed class MonobankService(
             .FirstOrDefaultAsync(o => o.PublicId == orderPublicId, cancellationToken)
             ?? throw new KeyNotFoundException($"Замовлення '{orderPublicId}' не знайдено.");
 
+        if (order.PaymentMethod != PaymentMethod.Online)
+        {
+            throw new InvalidOperationException(
+                $"Онлайн-оплата карткою Monobank недоступна для замовлення зі способом оплати '{order.PaymentMethod}'.");
+        }
+
         if (order.PaymentStatus == PaymentStatus.Paid)
         {
             throw new InvalidOperationException($"Замовлення '{orderPublicId}' вже успішно оплачене.");
@@ -302,8 +308,8 @@ public sealed class MonobankService(
             "application/json");
 
         logger.LogInformation(
-            "Creating Monobank fiscal invoice: ref={Reference}, itemsCount={ItemsCount}, amount={Amount} kop, subtotal={Subtotal} kop, payload={PayloadJson}",
-            reference, formattedBasket.Count, finalInvoiceAmount, subtotal, payloadJson);
+            "Creating Monobank fiscal invoice: ref={Reference}, itemsCount={ItemsCount}, amount={Amount} kop, subtotal={Subtotal} kop",
+            reference, formattedBasket.Count, finalInvoiceAmount, subtotal);
 
         var response = await httpClient.SendAsync(requestMessage, cancellationToken);
         var responseContent = await response.Content.ReadAsStringAsync(cancellationToken);

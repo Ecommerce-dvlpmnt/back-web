@@ -3,6 +3,7 @@ namespace EcommerceBackend.Application.Services;
 public static class AuditLogActions
 {
     public const string OrderStatusChanged = "OrderStatusChanged";
+    public const string OrderUpdated = "OrderUpdated";
     public const string ProductUpdated = "ProductUpdated";
     public const string ProductStockUpdated = "ProductStockUpdated";
     public const string ProductActivated = "ProductActivated";

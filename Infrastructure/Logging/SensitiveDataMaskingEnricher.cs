@@ -12,27 +12,55 @@ public sealed class SensitiveDataMaskingEnricher : ILogEventEnricher
 {
     public void Enrich(LogEvent logEvent, ILogEventPropertyFactory propertyFactory)
     {
-        // Итерируемся по копии списка свойств, чтобы безопасно модифицировать словарь
         foreach (var (key, value) in logEvent.Properties.ToList())
         {
-            if (value is ScalarValue scalar && scalar.Value is string stringValue)
+            var sanitized = SanitizeValue(key, value);
+            if (!ReferenceEquals(sanitized, value))
             {
-                if (DataMasking.IsSensitiveKey(key))
-                {
-                    var masked = DataMasking.MaskSecret(stringValue);
-                    logEvent.AddOrUpdateProperty(new LogEventProperty(key, new ScalarValue(masked)));
-                }
-                else if (key.Contains("phone", StringComparison.OrdinalIgnoreCase))
-                {
-                    var masked = DataMasking.MaskPhone(stringValue);
-                    logEvent.AddOrUpdateProperty(new LogEventProperty(key, new ScalarValue(masked)));
-                }
-                else if (key.Contains("email", StringComparison.OrdinalIgnoreCase))
-                {
-                    var masked = DataMasking.MaskEmail(stringValue);
-                    logEvent.AddOrUpdateProperty(new LogEventProperty(key, new ScalarValue(masked)));
-                }
+                logEvent.AddOrUpdateProperty(new LogEventProperty(key, sanitized));
             }
         }
+    }
+
+    private static LogEventPropertyValue SanitizeValue(string key, LogEventPropertyValue value)
+    {
+        if (value is ScalarValue { Value: string stringValue })
+        {
+            if (DataMasking.IsSensitiveKey(key) || key.Contains("card", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ScalarValue(DataMasking.MaskSecret(stringValue));
+            }
+
+            if (key.Contains("phone", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ScalarValue(DataMasking.MaskPhone(stringValue));
+            }
+
+            if (key.Contains("email", StringComparison.OrdinalIgnoreCase))
+            {
+                return new ScalarValue(DataMasking.MaskEmail(stringValue));
+            }
+
+            return value;
+        }
+
+        if (value is StructureValue structure)
+        {
+            var changed = false;
+            var props = new List<LogEventProperty>(structure.Properties.Count);
+            foreach (var prop in structure.Properties)
+            {
+                var next = SanitizeValue(prop.Name, prop.Value);
+                if (!ReferenceEquals(next, prop.Value))
+                {
+                    changed = true;
+                }
+                props.Add(new LogEventProperty(prop.Name, next));
+            }
+
+            return changed ? new StructureValue(props, structure.TypeTag) : value;
+        }
+
+        return value;
     }
 }

@@ -570,7 +570,7 @@ public sealed class SeoService(
     {
         const int pageSize = 100;
         var firstPage = await productRepository.GetAllAsync(
-            new ProductQueryParameters { OnlyActive = true, PageNumber = 1, PageSize = pageSize, Summary = true },
+            new ProductQueryParameters { OnlyActive = true, PageNumber = 1, PageSize = pageSize, Summary = true, IncludeDescription = true },
             cancellationToken);
 
         var all = new List<Product>(Math.Max(firstPage.TotalCount, firstPage.Items.Count()));
@@ -579,7 +579,7 @@ public sealed class SeoService(
         for (var page = 2; page <= firstPage.TotalPages; page++)
         {
             var nextPage = await productRepository.GetAllAsync(
-                new ProductQueryParameters { OnlyActive = true, PageNumber = page, PageSize = pageSize, Summary = true },
+                new ProductQueryParameters { OnlyActive = true, PageNumber = page, PageSize = pageSize, Summary = true, IncludeDescription = true },
                 cancellationToken);
             all.AddRange(nextPage.Items);
         }

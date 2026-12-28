@@ -120,6 +120,11 @@ public sealed class CategoryService(
         if (category is null)
             return null;
 
+        if (request.ParentId.HasValue)
+        {
+            await EnsureValidParentHierarchyAsync(id, request.ParentId.Value, cancellationToken);
+        }
+
         category.Name = request.Name;
         category.Slug = request.Slug;
         category.ParentId = request.ParentId;
@@ -155,6 +160,33 @@ public sealed class CategoryService(
         Guid? excludeId = null,
         CancellationToken cancellationToken = default) =>
         categoryRepository.ExistsBySlugAsync(slug, excludeId, cancellationToken);
+
+    private async Task EnsureValidParentHierarchyAsync(Guid categoryId, Guid parentId, CancellationToken cancellationToken)
+    {
+        if (categoryId == parentId)
+        {
+            throw new ArgumentException("Категорія не може бути батьківською для самої себе.", nameof(parentId));
+        }
+
+        var visited = new HashSet<Guid> { categoryId };
+        Guid? currentParentId = parentId;
+
+        while (currentParentId.HasValue)
+        {
+            if (!visited.Add(currentParentId.Value))
+            {
+                throw new InvalidOperationException("Виявлено циклічну залежність у батьківських категоріях.");
+            }
+
+            var parent = await categoryRepository.GetByIdAsync(currentParentId.Value, cancellationToken);
+            if (parent is null)
+            {
+                break;
+            }
+
+            currentParentId = parent.ParentId;
+        }
+    }
 
     private async Task EnsureUniqueAsync(string slug, Guid? excludeId, CancellationToken cancellationToken)
     {

@@ -2,6 +2,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using EcommerceBackend.Application.DTOs.Orders;
+using EcommerceBackend.Application.Exceptions;
 using EcommerceBackend.Application.Interfaces;
 using EcommerceBackend.Middleware;
 using Microsoft.AspNetCore.Authorization;
@@ -211,7 +212,7 @@ public sealed class PaymentsController(
             await monobankService.ProcessWebhookAsync(payload, cancellationToken);
             return Ok();
         }
-        catch (Exception ex) when (ex is KeyNotFoundException or InvalidOperationException or ArgumentException)
+        catch (Exception ex) when (ex is KeyNotFoundException or DomainConflictException or ArgumentException)
         {
             // Детермінована бізнес-відмова (скасоване замовлення тощо) — повертаємо 200, щоб Monobank не спамив ретраями.
             // Тимчасові помилки БД/мережі сюди не потрапляють -> прокидаються як 500, щоб Monobank повторив доставку!

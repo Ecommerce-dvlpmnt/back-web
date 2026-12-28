@@ -24,27 +24,26 @@ public sealed class FinanceService(AppDbContext dbContext, ICurrencyRateService 
         var usdRate = await currencyRateService.GetUsdRateAsync(null, cancellationToken);
         if (usdRate <= 0m) usdRate = 45.32m;
 
-        // 1. Fetch valid orders for revenue and drop cost
-        var validOrders = await dbContext.Orders
+        // 1. Aggregate valid orders directly in PostgreSQL without loading all orders into RAM
+        var orderTotals = await dbContext.Orders
             .AsNoTracking()
             .Where(o => !ExcludedStatuses.Contains(o.OrderStatus))
-            .Select(o => new
+            .GroupBy(_ => 1)
+            .Select(g => new
             {
-                o.TotalPrice,
-                o.TotalProfit,
-                o.ReferralRewardAmount,
-                o.ReferralRewardStatus
+                TotalRevenue = g.Sum(o => o.TotalPrice),
+                TotalProductMargin = g.Sum(o => o.TotalProfit),
+                TotalReferralRewards = g
+                    .Where(o => o.ReferralRewardStatus == ReferralRewardStatus.Pending ||
+                                o.ReferralRewardStatus == ReferralRewardStatus.Paid)
+                    .Sum(o => o.ReferralRewardAmount)
             })
-            .ToListAsync(cancellationToken);
+            .FirstOrDefaultAsync(cancellationToken);
 
-        var totalRevenue = Math.Round(validOrders.Sum(o => o.TotalPrice), 2);
-        var totalProductMargin = Math.Round(validOrders.Sum(o => o.TotalProfit), 2);
+        var totalRevenue = Math.Round(orderTotals?.TotalRevenue ?? 0m, 2);
+        var totalProductMargin = Math.Round(orderTotals?.TotalProductMargin ?? 0m, 2);
         var totalDropCost = Math.Round(totalRevenue - totalProductMargin, 2);
-        var totalReferralRewards = Math.Round(
-            validOrders
-                .Where(o => o.ReferralRewardStatus is ReferralRewardStatus.Pending or ReferralRewardStatus.Paid)
-                .Sum(o => o.ReferralRewardAmount),
-            2);
+        var totalReferralRewards = Math.Round(orderTotals?.TotalReferralRewards ?? 0m, 2);
         var grossProfit = Math.Max(0m, Math.Round(totalProductMargin - totalReferralRewards, 2));
 
         var totalRevenueUsd = Math.Round(totalRevenue / usdRate, 2);

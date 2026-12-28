@@ -16,6 +16,10 @@ public interface IOrderService
         Guid id,
         CancellationToken cancellationToken = default);
 
+    Task<AdminOrderDetailResponse?> GetAdminOrderDetailByNumberAsync(
+        int orderNumber,
+        CancellationToken cancellationToken = default);
+
     Task<OrderResponse?> GetByPublicIdAsync(
         string publicId,
         CancellationToken cancellationToken = default);
@@ -47,5 +51,25 @@ public interface IOrderService
 
     Task<OrderPaymentConfirmationResponse> ProcessPaymentWebhookAsync(
         PaymentWebhookRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<AdminOrderDetailResponse> PatchOrderAsync(
+        Guid id,
+        PatchOrderRequest request,
+        Guid? adminId = null,
+        string? actorLabel = null,
+        CancellationToken cancellationToken = default);
+
+    Task<AdminOrderDetailResponse> PatchOrderByNumberAsync(
+        int orderNumber,
+        PatchOrderRequest request,
+        Guid? adminId = null,
+        string? actorLabel = null,
+        CancellationToken cancellationToken = default);
+
+    Task<OrderResponse> UpdateStatusByNumberAsync(
+        int orderNumber,
+        UpdateOrderStatusRequest request,
+        Guid? adminId = null,
         CancellationToken cancellationToken = default);
 }

@@ -7,6 +7,7 @@ namespace EcommerceBackend.Application.Services;
 
 public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnalyticsService
 {
+    private static readonly TimeZoneInfo KyivTimeZone = ResolveKyivTimeZone();
     private static readonly OrderStatus[] ExcludedStatuses =
     [
         OrderStatus.Cancelled,
@@ -73,21 +74,24 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
 
     public async Task<SalesChartResponse> GetSalesChartAsync(string? period, string? interval, CancellationToken cancellationToken = default)
     {
-        var days = (period?.Trim().ToLowerInvariant()) switch
+        var normalizedPeriod = period?.Trim().ToLowerInvariant();
+        var isYesterdayOnly = normalizedPeriod == "yesterday";
+        var days = normalizedPeriod switch
         {
-            "today" or "1d" => 1,
-            "yesterday" => 2,
+            "today" or "1d" or "yesterday" => 1,
             "30d" => 30,
             "season" => 90,
             _ => 7 // default 7d
         };
 
-        var now = DateTime.UtcNow;
-        var startDate = now.Date.AddDays(-(days - 1));
+        var kyivToday = TimeZoneInfo.ConvertTimeFromUtc(DateTime.UtcNow, KyivTimeZone).Date;
+        var startLocalDay = isYesterdayOnly ? kyivToday.AddDays(-1) : kyivToday.AddDays(-(days - 1));
+        var startUtc = ToKyivUtc(startLocalDay);
+        var endUtc = ToKyivUtc(startLocalDay.AddDays(days));
 
         var orders = await dbContext.Orders
             .AsNoTracking()
-            .Where(o => o.CreatedAt >= startDate && !ExcludedStatuses.Contains(o.OrderStatus))
+            .Where(o => o.CreatedAt >= startUtc && o.CreatedAt < endUtc && !ExcludedStatuses.Contains(o.OrderStatus))
             .Select(o => new
             {
                 o.CreatedAt,
@@ -102,13 +106,14 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
 
         for (var i = 0; i < days; i++)
         {
-            var day = startDate.AddDays(i);
-            var nextDay = day.AddDays(1);
+            var localDay = startLocalDay.AddDays(i);
+            var dayStartUtc = ToKyivUtc(localDay);
+            var nextDayUtc = ToKyivUtc(localDay.AddDays(1));
 
-            var dayOrders = orders.Where(o => o.CreatedAt >= day && o.CreatedAt < nextDay).ToList();
+            var dayOrders = orders.Where(o => o.CreatedAt >= dayStartUtc && o.CreatedAt < nextDayUtc).ToList();
 
             points.Add(new SalesChartPointDto(
-                Date: day.ToString("yyyy-MM-dd"),
+                Date: localDay.ToString("yyyy-MM-dd"),
                 OrdersCount: dayOrders.Count,
                 Revenue: Math.Round(dayOrders.Sum(o => o.TotalPrice), 2),
                 Profit: Math.Max(0m, Math.Round(dayOrders.Sum(o =>
@@ -120,17 +125,28 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
 
     public async Task<OrdersBreakdownResponse> GetOrdersBreakdownAsync(CancellationToken cancellationToken = default)
     {
-        var orders = await dbContext.Orders
+        var statusGroups = await dbContext.Orders
             .AsNoTracking()
-            .Select(o => new
+            .GroupBy(o => o.OrderStatus)
+            .Select(g => new
             {
-                o.OrderStatus,
-                o.PaymentMethod,
-                o.TotalPrice
+                Status = g.Key,
+                Count = g.Count(),
+                TotalAmount = g.Sum(o => o.TotalPrice)
             })
-            .ToListAsync(cancellationToken);
+            .ToDictionaryAsync(x => x.Status, cancellationToken);
 
-        var totalOrders = orders.Count;
+        var paymentGroups = await dbContext.Orders
+            .AsNoTracking()
+            .GroupBy(o => o.PaymentMethod)
+            .Select(g => new
+            {
+                Method = g.Key,
+                Count = g.Count()
+            })
+            .ToDictionaryAsync(x => x.Method, cancellationToken);
+
+        var totalOrders = statusGroups.Values.Sum(x => x.Count);
 
         // Status breakdown
         var statusOrder = new[]
@@ -145,12 +161,11 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
             OrderStatus.Returned
         };
 
-        var byStatus = new List<StatusBreakdownItemDto>();
+        var byStatus = new List<StatusBreakdownItemDto>(statusOrder.Length);
         foreach (var status in statusOrder)
         {
-            var statusOrders = orders.Where(o => o.OrderStatus == status).ToList();
-            var count = statusOrders.Count;
-            var amount = Math.Round(statusOrders.Sum(o => o.TotalPrice), 2);
+            var count = statusGroups.TryGetValue(status, out var sg) ? sg.Count : 0;
+            var amount = statusGroups.TryGetValue(status, out var sga) ? Math.Round(sga.TotalAmount, 2) : 0m;
 
             byStatus.Add(new StatusBreakdownItemDto(
                 Status: status.ToString().ToLowerInvariant(),
@@ -163,8 +178,7 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
         var byPaymentMethod = new List<PaymentMethodBreakdownItemDto>();
         foreach (var method in Enum.GetValues<PaymentMethod>())
         {
-            var methodOrders = orders.Where(o => o.PaymentMethod == method).ToList();
-            var count = methodOrders.Count;
+            var count = paymentGroups.TryGetValue(method, out var pg) ? pg.Count : 0;
             var percent = totalOrders > 0 ? Math.Round((decimal)count / totalOrders * 100m, 2) : 0m;
 
             byPaymentMethod.Add(new PaymentMethodBreakdownItemDto(
@@ -184,14 +198,18 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
         var topAggregates = await dbContext.OrderItems
             .AsNoTracking()
             .Where(i => !ExcludedStatuses.Contains(i.Order.OrderStatus))
-            .GroupBy(i => new { i.ProductId, i.ProductNameSnapshot })
+            .GroupBy(i => i.ProductId)
             .Select(g => new
             {
-                ProductId = g.Key.ProductId,
-                Name = g.Key.ProductNameSnapshot,
+                ProductId = g.Key,
+                Name = g.Max(i => i.ProductNameSnapshot) ?? "N/A",
                 SalesCount = g.Sum(i => i.Quantity),
-                Revenue = g.Sum(i => i.UnitPrice * i.Quantity),
-                Profit = g.Sum(i => (i.UnitPrice - i.UnitDropPrice) * i.Quantity)
+                Revenue = g.Sum(i => (i.Order.TotalPrice + i.Order.DiscountAmount) > 0m
+                    ? (i.UnitPrice * i.Quantity) * i.Order.TotalPrice / (i.Order.TotalPrice + i.Order.DiscountAmount)
+                    : i.UnitPrice * i.Quantity),
+                Profit = g.Sum(i => ((i.Order.TotalPrice + i.Order.DiscountAmount) > 0m
+                    ? (i.UnitPrice * i.Quantity) * i.Order.TotalPrice / (i.Order.TotalPrice + i.Order.DiscountAmount)
+                    : i.UnitPrice * i.Quantity) - (i.UnitDropPrice * i.Quantity))
             })
             .OrderByDescending(x => x.Revenue)
             .Take(take)
@@ -252,37 +270,59 @@ public sealed class AnalyticsService(AppDbContext dbContext) : Interfaces.IAnaly
 
     private static (DateTime currentStart, DateTime currentEnd, DateTime prevStart, DateTime prevEnd) ResolvePeriodDates(string? period)
     {
-        var now = DateTime.UtcNow;
-        var today = now.Date;
+        var nowUtc = DateTime.UtcNow;
+        var kyivToday = TimeZoneInfo.ConvertTimeFromUtc(nowUtc, KyivTimeZone).Date;
+        var todayStartUtc = ToKyivUtc(kyivToday);
+        var yesterdayStartUtc = ToKyivUtc(kyivToday.AddDays(-1));
+        var twoDaysAgoStartUtc = ToKyivUtc(kyivToday.AddDays(-2));
 
         return (period?.Trim().ToLowerInvariant()) switch
         {
             "yesterday" => (
-                currentStart: today.AddDays(-1),
-                currentEnd: today,
-                prevStart: today.AddDays(-2),
-                prevEnd: today.AddDays(-1)),
+                currentStart: yesterdayStartUtc,
+                currentEnd: todayStartUtc,
+                prevStart: twoDaysAgoStartUtc,
+                prevEnd: yesterdayStartUtc),
             "7d" => (
-                currentStart: now.AddDays(-7),
-                currentEnd: now,
-                prevStart: now.AddDays(-14),
-                prevEnd: now.AddDays(-7)),
+                currentStart: nowUtc.AddDays(-7),
+                currentEnd: nowUtc,
+                prevStart: nowUtc.AddDays(-14),
+                prevEnd: nowUtc.AddDays(-7)),
             "30d" => (
-                currentStart: now.AddDays(-30),
-                currentEnd: now,
-                prevStart: now.AddDays(-60),
-                prevEnd: now.AddDays(-30)),
+                currentStart: nowUtc.AddDays(-30),
+                currentEnd: nowUtc,
+                prevStart: nowUtc.AddDays(-60),
+                prevEnd: nowUtc.AddDays(-30)),
             "season" => (
-                currentStart: now.AddDays(-90),
-                currentEnd: now,
-                prevStart: now.AddDays(-180),
-                prevEnd: now.AddDays(-90)),
+                currentStart: nowUtc.AddDays(-90),
+                currentEnd: nowUtc,
+                prevStart: nowUtc.AddDays(-180),
+                prevEnd: nowUtc.AddDays(-90)),
             _ => ( // "today"
-                currentStart: today,
-                currentEnd: now,
-                prevStart: today.AddDays(-1),
-                prevEnd: today)
+                currentStart: todayStartUtc,
+                currentEnd: nowUtc,
+                prevStart: yesterdayStartUtc,
+                prevEnd: todayStartUtc)
         };
+    }
+
+    private static DateTime ToKyivUtc(DateTime localDay) =>
+        TimeZoneInfo.ConvertTimeToUtc(DateTime.SpecifyKind(localDay, DateTimeKind.Unspecified), KyivTimeZone);
+
+    private static TimeZoneInfo ResolveKyivTimeZone()
+    {
+        foreach (var id in new[] { "Europe/Kyiv", "Europe/Kiev", "FLE Standard Time" })
+        {
+            try
+            {
+                return TimeZoneInfo.FindSystemTimeZoneById(id);
+            }
+            catch (TimeZoneNotFoundException)
+            {
+            }
+        }
+
+        return TimeZoneInfo.Utc;
     }
 
     private static decimal CalculateGrowth(decimal current, decimal previous)
